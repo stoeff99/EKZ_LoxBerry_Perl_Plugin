@@ -6,7 +6,8 @@ use CGI::Carp qw(fatalsToBrowser warningsToBrowser);
 use CGI;
 
 my $q = CGI->new;
-print $q->header('text/html; charset=utf-8');
+# no-store: an old cached copy of this page would bring back old button behaviour
+print $q->header(-type => 'text/html', -charset => 'utf-8', -Cache_Control => 'no-store');
 
 # Derive base URL from this script path
 my $BASEURL = do {
@@ -76,7 +77,7 @@ print <<"HTML_HEAD";
 
   <div class="nav-actions">
     <a class="btn btn-primary" href="start.cgi"><span class="emoji">🔐</span> Sign in (OIDC)</a>
-    <a class="btn btn-green"   href="run_rolling_fetch.cgi" id="navFetch"><span class="emoji">⚡</span> Fetch now</a>
+    <a class="btn btn-green"   href="index.cgi?fetch=1" id="navFetch"><span class="emoji">⚡</span> Fetch now</a>
     <a class="btn btn-slate"   href="health.cgi"><span class="emoji">🩺</span> Health</a>
     <a class="btn btn-primary" href="settings.cgi"><span class="emoji">⚙️</span> Settings</a>
   </div>
@@ -539,6 +540,13 @@ print <<'JAVASCRIPT';
     } catch (err) {
       console.error('Load error:', err);
       setStatus(err.message, 'err');
+    }
+    // "Fetch now" on the Settings or chart page links here with ?fetch=1
+    const params = new URLSearchParams(location.search);
+    if (params.get('fetch') === '1') {
+      params.delete('fetch');
+      history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : ''));
+      await onFetchClick(new Event('click'));
     }
   })();
 })();
