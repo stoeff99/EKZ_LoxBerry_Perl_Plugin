@@ -351,7 +351,9 @@ sub update_cron_schedule {
   my $cron_content;
 
   # Run CGI directly with Perl to avoid any web auth/session
-  my $run_cmd     = "/usr/bin/env perl \"$lbphtmlauthdir/run_rolling_fetch.cgi\" >/dev/null 2>&1";
+  # Runs in the background: shortly after 19:00 the fetch waits for EKZ to
+  # publish (grace period) and must not block the other hourly cron jobs.
+  my $run_cmd     = "/usr/bin/env perl \"$lbphtmlauthdir/run_rolling_fetch.cgi\" >/dev/null 2>&1 &";
   my $compute_cmd = "/usr/bin/env perl \"$lbphtmlauthdir/compute_costs.cgi\" >/dev/null 2>&1";
 
   # Paths for wrappers
@@ -360,23 +362,24 @@ sub update_cron_schedule {
 
   # Decide fetch wrapper content based on schedule
   if ($schedule && $schedule eq '1') {
-    # Once per day at 19:00
+    # Once per day from 19:00; later evening hours retry until tomorrow's
+    # prices are stored (the fetch skips itself once they are)
     $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
     $cron_content = <<"BASH";
 #!/bin/bash
 HOUR=\$(date +\\%H)
-if [[ "\$HOUR" == "19" ]]; then
+if (( 10#\$HOUR >= 19 )); then
   $run_cmd
 fi
 BASH
   }
   elsif ($schedule && $schedule eq '2') {
-    # Twice per day at 06:00 and 19:00
+    # Twice per day at 06:00 and from 19:00 (evening hours retry as above)
     $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
     $cron_content = <<"BASH";
 #!/bin/bash
 HOUR=\$(date +\\%H)
-if [[ "\$HOUR" == "06" || "\$HOUR" == "19" ]]; then
+if [[ "\$HOUR" == "06" ]] || (( 10#\$HOUR >= 19 )); then
   $run_cmd
 fi
 BASH
@@ -387,7 +390,7 @@ BASH
     $cron_content = <<"BASH";
 #!/bin/bash
 HOUR=\$(date +\\%H)
-if (( \$HOUR % 2 == 0 )); then
+if (( 10#\$HOUR % 2 == 0 )); then
   $run_cmd
 fi
 BASH

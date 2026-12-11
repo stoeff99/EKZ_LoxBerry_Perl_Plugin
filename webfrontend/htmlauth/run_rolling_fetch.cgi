@@ -290,6 +290,26 @@ sub save_raw_payload {
 }
 
 # --------------------------
+# Schedule helpers
+# --------------------------
+sub timelocal_posix {
+  my ($sec, $min, $hour, $mday, $mon, $year) = @_;
+  return POSIX::mktime($sec, $min, $hour, $mday, $mon, $year, 0, 0, -1);
+}
+
+# True if tariffs_tomorrow.json already holds a complete day for $start_iso
+# (enough intervals and a usable integrated price). Lets the once/twice-a-day
+# schedules retry each evening hour until tomorrow's prices are really stored.
+sub tomorrow_already_stored {
+  my ($start_iso) = @_;
+  my $doc = read_json_file(File::Spec->catfile($lbpdatadir, 'tariffs_tomorrow.json'), { silent => 1 });
+  return 0 unless $doc && ($doc->{from} // '') eq $start_iso;
+  my $rows = $doc->{prices} // $doc->{rows} // [];
+  return 0 unless ref($rows) eq 'ARRAY' && @$rows >= 92;   # 92/96/100 depending on DST
+  return integrated_nonzero_share($rows) >= $INTEGRATED_NONZERO_THRESHOLD ? 1 : 0;
+}
+
+# --------------------------
 # Ring buffer storage for fetch records
 # --------------------------
 sub save_fetch_record {
@@ -370,31 +390,11 @@ my $ok = eval {
     grace_minutes => $grace,
   });
 
-  my $last_file = File::Spec->catfile($lbpdatadir, 'last_fetch.json');
-
   if (! $force) {
-    if (($schedule // '') eq '1') {
-      if (-f $last_file) {
-        if (open my $lf, '<', $last_file) {
-          local $/ = undef;
-          my $raw = <$lf>;
-          close $lf;
-          my $j = eval { decode_json($raw) } || {};
-          my $last_ts = $j->{last_success_epoch};
-          if (defined $last_ts && same_calendar_day(time, $last_ts)) {
-            log_event($cfg, $rid, 'skip', { reason => 'already_fetched_today', last_success_epoch => $last_ts });
-            LOGINF("Skipped fetch:  already fetched today (once-per-day schedule)");
-            print JSON::PP->new->encode({ skipped => JSON::PP::true, reason => 'already_fetched_today' });
-            return 1;
-          }
-        }
-      }
-    }
-
     my $hour = (localtime(time))[2];
     my $allowed = 0;
     if    ($schedule eq '1')  { $allowed = ($hour >= 19) ? 1 : 0; }   # any time after 19:00
-    elsif ($schedule eq '2')  { $allowed = ($hour == 6 || $hour == 19) ? 1 : 0; }
+    elsif ($schedule eq '2')  { $allowed = ($hour == 6 || $hour >= 19) ? 1 : 0; }  # 06:00 + evening (retries until tomorrow is stored)
     elsif ($schedule eq '12') { $allowed = ($hour % 2 == 0) ? 1 : 0; }
     elsif ($schedule eq '24') { $allowed = 1; }
     else                      { $allowed = 0; }
@@ -430,6 +430,20 @@ my $ok = eval {
     ($start_iso, $end_iso) = build_today_window();
     log_event($cfg, $rid, 'window', { kind => 'today', from => $start_iso, to => $end_iso });
   } else {
+    if ($now_hour == 19 && $now_min < $grace && ! $force) {
+      # Scheduled run (cron) shortly after 19:00: EKZ may not have published yet.
+      # Wait until the grace period is over instead of skipping the whole day.
+      my $grace_end = timelocal_posix(0, $grace, 19, @lt[3,4,5]);
+      my $wait = $grace_end - time() + 10;
+      if ($wait > 0) {
+        log_event($cfg, $rid, 'grace_wait', { minute => $now_min, grace_minutes => $grace, wait_sec => $wait });
+        LOGINF(sprintf("Within grace period (minute=%d grace=%d): waiting %d s before next-day fetch", $now_min, $grace, $wait));
+        sleep $wait;
+      }
+      $now_epoch = time();
+      @lt = localtime($now_epoch);
+      ($now_hour, $now_min) = @lt[2,1];
+    }
     if ($now_hour == 19 && $now_min < $grace) {
       log_event($cfg, $rid, 'skip', { reason => 'within_grace_period', minute => $now_min, grace_minutes => $grace });
       LOGINF("Skipping next-day fetch:  within grace period (minute=%d grace=%d)", $now_min, $grace);
@@ -443,6 +457,13 @@ my $ok = eval {
     }
     LOGINF("Building NEXT-DAY window (tomorrow 00:00..24:00 local)");
     ($start_iso, $end_iso) = build_tomorrow_window();
+
+    if (! $force && ($schedule eq '1' || $schedule eq '2') && tomorrow_already_stored($start_iso)) {
+      log_event($cfg, $rid, 'skip', { reason => 'tomorrow_already_stored', from => $start_iso });
+      LOGINF("Skipped fetch: tomorrow's prices are already stored");
+      print JSON::PP->new->encode({ skipped => JSON::PP::true, reason => 'tomorrow_already_stored' });
+      return 1;
+    }
 
     if (! $force && $now_hour < 19) {
       log_event($cfg, $rid, 'skip', { reason => 'not_published_yet', current_hour => $now_hour });
