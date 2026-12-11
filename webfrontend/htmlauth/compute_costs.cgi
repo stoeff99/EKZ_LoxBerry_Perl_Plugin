@@ -857,6 +857,12 @@ my $out = {
   source_file             => $src_path,
   publication_timestamp   => $pub_ts,
   interval_count_input    => scalar(@sorted),
+  # true if EKZ returned a 'feed_in' component (dynamic feed-in tariff, from 2027)
+  feed_in_available       => ((grep { ref($_->{feed_in}) eq 'ARRAY' && @{$_->{feed_in}} } @sorted)
+                               ? JSON::PP::true : JSON::PP::false),
+  # local dates (YYYY-MM-DD) that have feed-in prices
+  feed_in_days            => [ sort keys %{{ map { (substr($_->{start_timestamp}, 0, 10) => 1) }
+                               grep { ref($_->{feed_in}) eq 'ARRAY' && @{$_->{feed_in}} } @sorted }} ],
   interval_count_output   => scalar(@intervals_filled),
   hour_count_output       => scalar(@hourly_filled),
   intervals               => \@intervals_filled,

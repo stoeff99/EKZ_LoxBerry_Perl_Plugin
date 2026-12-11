@@ -59,7 +59,9 @@ print <<"HTML_HEAD";
     .costs-table { width:  100%; border-collapse: collapse; margin-top:  6px; }
     .costs-table th, .costs-table td { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.08); }
     .costs-table th { text-align: left; color: #9fb0c9; font-weight: 700; }
-    .costs-table td.cost { text-align: right; font-variant-numeric: tabular-nums; }
+    .costs-table td.cost, .costs-table th.cost { text-align: right; font-variant-numeric: tabular-nums; }
+    .feedin-toggle { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+    .line-swatch { width:18px; height:0; border-top:3px solid #38bdf8; display:inline-block; }
   </style>
 
   <!-- Try to load Chart.js early; JS below also has a fallback to local assets -->
@@ -110,7 +112,12 @@ print <<"HTML_HEAD";
         <span><span class="dot" style="background:#4ade80"></span>Niedrig</span>
         <span><span class="dot" style="background:#fbbf24"></span>Hoch</span>
         <span><span class="dot" style="background:#ef4444"></span>Sehr hoch</span>
+        <label id="feedinToggleWrap" class="feedin-toggle" style="display:none;">
+          <input type="checkbox" id="feedinToggle" checked>
+          <span class="line-swatch"></span>Rückliefertarif (feed-in)
+        </label>
       </div>
+      <div id="feedinNote" class="small muted" style="margin-top:.4rem;"></div>
     </div>
 
     <!-- Next 24 hours table -->
@@ -124,7 +131,8 @@ print <<"HTML_HEAD";
         <thead>
           <tr>
             <th scope="col">Hour (local)</th>
-            <th scope="col" class="cost">Avg total (CHF)</th>
+            <th scope="col" class="cost">Purchase (CHF/kWh)</th>
+            <th scope="col" class="cost feedin-col" style="display:none;">Feed-in (CHF/kWh)</th>
           </tr>
         </thead>
         <tbody id="next24h-body"></tbody>
@@ -151,6 +159,13 @@ print <<'JAVASCRIPT';
   const next24Note  = $('#next24h-note');
   const next24Table = $('#next24h-table');
   const next24Body  = $('#next24h-body');
+  const feedinToggleWrap = $('#feedinToggleWrap');
+  const feedinToggle = $('#feedinToggle');
+  const feedinNote = $('#feedinNote');
+  const FEEDIN_COLOR = '#38bdf8';
+
+  // Remember whether the user hid the feed-in line
+  try { feedinToggle.checked = localStorage.getItem('ekz_show_feedin') !== '0'; } catch {}
 
   let chart;
   let lastReport = null;
@@ -241,32 +256,52 @@ print <<'JAVASCRIPT';
     return { start:  start.getTime(), end: end.getTime() };
   }
 
+  // Local date (YYYY-MM-DD) of the day currently shown
+  function selectedDayKey() {
+    const d = new Date(getStartAndEndOfDay(currentDayOffset).start);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  // EKZ only returns feed-in prices for plants on the dynamic feed-in tariff (from 2027)
+  function feedinDays() {
+    return new Set(lastReport && Array.isArray(lastReport.feed_in_days) ? lastReport.feed_in_days : []);
+  }
+
+  // Points for the selected day: x = start, y = purchase price, f = feed-in price
   function pointsFromReport(mode) {
-    if (!lastReport) {
-      console.log('No lastReport data');
-      return [];
-    }
-    
+    if (!lastReport) return [];
     const { start, end } = getStartAndEndOfDay(currentDayOffset);
-    console.log('Filtering for day offset:', currentDayOffset);
-    console.log('Day range:', new Date(start), 'to', new Date(end));
-    
-    if (mode === 'hourly') {
-      const rows = Array.isArray(lastReport.hourly) ? lastReport.hourly : [];
-      console.log('Raw hourly rows:', rows.length);
-      const filtered = rows
-        .map(r => ({ x: r.hour_start, y: Number(r.avg_total_chf || 0), _t: Date.parse(r.hour_start) }))
-        .filter(p => ! isNaN(p._t) && p._t >= start && p._t < end);
-      console.log('Filtered hourly points:', filtered.length);
-      return filtered.map(p => ({ x: p.x, y: p.y }));
+    const hourly = mode === 'hourly';
+    const rows = hourly
+      ? (Array.isArray(lastReport.hourly) ? lastReport.hourly : [])
+      : (Array.isArray(lastReport.intervals) ? lastReport.intervals : []);
+    return rows
+      .map(r => {
+        const x = hourly ? r.hour_start : r.start_timestamp;
+        return {
+          x,
+          y: Number((hourly ? r.avg_total_chf : r.total_chf) || 0),
+          f: Number((hourly ? r.avg_feed_in_chf_per_kwh : r.feed_in_chf_per_kwh) || 0),
+          _t: Date.parse(x),
+        };
+      })
+      .filter(p => !isNaN(p._t) && p._t >= start && p._t < end)
+      .map(({ x, y, f }) => ({ x, y, f }));
+  }
+
+  function updateFeedinNote() {
+    const any = !!(lastReport && lastReport.feed_in_available);
+    const today = feedinDays().has(selectedDayKey());
+    feedinToggleWrap.style.display = any ? '' : 'none';
+    if (!any) {
+      feedinNote.textContent = 'Rückliefertarif: not provided by EKZ for your connection. '
+        + 'Expected from 01.01.2027 for plants paid the dynamic feed-in tariff (via the linked EKZ account).';
+    } else if (!today) {
+      feedinNote.textContent = 'Rückliefertarif: no feed-in prices from EKZ for this day.';
     } else {
-      const rows = Array.isArray(lastReport.intervals) ? lastReport.intervals : [];
-      console.log('Raw interval rows:', rows.length);
-      const filtered = rows
-        .map(r => ({ x: r.start_timestamp, y: Number(r.total_chf || 0), _t: Date.parse(r.start_timestamp) }))
-        .filter(p => !isNaN(p._t) && p._t >= start && p._t < end);
-      console.log('Filtered interval points:', filtered.length);
-      return filtered.map(p => ({ x: p.x, y: p.y }));
+      feedinNote.textContent = 'Rückliefertarif: dynamic feed-in price from EKZ (incl. HKN where applicable). '
+        + 'The gap to the purchase price is what a self-used kWh saves compared with exporting it.';
     }
   }
 
@@ -286,104 +321,101 @@ print <<'JAVASCRIPT';
     await ensureChartLib();
     await ensureTimeAdapter();
 
-    const unit = mode === 'hourly' ? 'hour' :  'minute';
+    const hourly = mode === 'hourly';
+    const unit = hourly ? 'hour' : 'minute';
     const points = pointsFromReport(mode);
     const colorFn = colorByQuantiles(points.map(p => p.y));
-    const adapterReady = ! !(window.Chart && Chart._adapters && Chart._adapters._date && Chart._adapters._date.parse);
+    const adapterReady = !!(window.Chart && Chart._adapters && Chart._adapters._date && Chart._adapters._date.parse);
+    const showFeedin = feedinDays().has(selectedDayKey()) && feedinToggle.checked;
+
+    updateFeedinNote();
 
     const existing = (window.Chart && Chart.getChart) ? Chart.getChart(document.getElementById('priceChart')) : null;
     if (existing) existing.destroy();
 
-    // Show message if no data for selected day
     if (points.length === 0) {
-      const dayName = currentDayOffset === 0 ?  'today' : currentDayOffset === 1 ?  'tomorrow' : 'this day';
+      const dayName = currentDayOffset === 0 ? 'today' : currentDayOffset === 1 ? 'tomorrow' : 'this day';
       setStatus(`No data available for ${dayName}. Try fetching data.`, 'warn');
     }
 
-    let data, options;
-    if (adapterReady) {
-      data = {
-        datasets: [{
-          type: 'bar',
-          label: 'Total',
-          data: points,
-          parsing: false,
-          backgroundColor: points.map(p => colorFn(p.y)),
-          borderRadius: 4,
-        }]
-      };
-      options = {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales:  {
-          x: {
-            type: 'time',
-            time: { unit, displayFormats: { hour: 'HH:mm', minute: 'HH:mm' } },
-            ticks:  { source: 'data', color: '#cbd5e1', maxRotation: 0, autoSkip: true },
-            grid: { color: 'rgba(148,163,184,0.15)' }
-          },
-          y: {
-            ticks: { color: '#cbd5e1' },
-            grid: { color: 'rgba(148,163,184,0.15)' },
-            title: { display: true, text:  'CHF/kWh', color: '#cbd5e1' }
-          }
-        },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              title: (items) => {
-                const ts = items?.[0]?.parsed?.x;
-                if (! ts) return '';
-                const d = new Date(ts);
-                return isNaN(d) ? String(ts) : d.toLocaleString(undefined, { hour:  '2-digit', minute: '2-digit', weekday: 'short', month: 'short', day:  '2-digit' });
-              },
-              label: (ctx) => ` Total: ${Number(ctx.parsed.y).toFixed(4)} CHF/kWh`
-            }
-          }
-        }
-      };
-    } else {
-      const hourly = mode === 'hourly';
-      const labels = points.map(p => fmtLabel(p.x, hourly));
-      const values = points.map(p => p.y);
+    // Time axis if the date adapter loaded, otherwise plain labels
+    const xs = adapterReady ? points.map(p => p.x) : points.map(p => fmtLabel(p.x, hourly));
+    const series = (key) => adapterReady
+      ? points.map((p, i) => ({ x: xs[i], y: p[key] }))
+      : points.map(p => p[key]);
 
-      data = {
-        labels,
-        datasets: [{
-          type: 'bar',
-          label: 'Total',
-          data: values,
-          backgroundColor: values.map(v => colorFn(v)),
-          borderRadius:  4,
-        }]
-      };
-      options = {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: {
-          x: {
-            type: 'category',
-            ticks: { color: '#cbd5e1', maxRotation: 0, autoSkip: true },
-            grid:  { color: 'rgba(148,163,184,0.15)' }
-          },
-          y: {
-            ticks:  { color: '#cbd5e1' },
-            grid: { color: 'rgba(148,163,184,0.15)' },
-            title: { display:  true, text: 'CHF/kWh', color: '#cbd5e1' }
-          }
-        },
-        plugins:  {
-          legend: { display:  false },
-          tooltip: {
-            callbacks: {
-              title: (items) => items?.[0]?.label ??  '',
-              label: (ctx) => ` Total: ${Number(ctx.raw).toFixed(4)} CHF/kWh`
+    const datasets = [{
+      type: 'bar',
+      label: 'Purchase',
+      data: series('y'),
+      parsing: adapterReady ? false : undefined,
+      backgroundColor: points.map(p => colorFn(p.y)),
+      borderRadius: 4,
+      order: 2,
+    }];
+    if (showFeedin) {
+      datasets.push({
+        type: 'line',
+        label: 'Feed-in',
+        data: series('f'),
+        parsing: adapterReady ? false : undefined,
+        borderColor: FEEDIN_COLOR,
+        backgroundColor: FEEDIN_COLOR,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        stepped: hourly ? false : 'before',
+        order: 1,
+      });
+    }
+
+    const fmt = (v) => Number(v).toFixed(4);
+    const xScale = adapterReady
+      ? { type: 'time', time: { unit, displayFormats: { hour: 'HH:mm', minute: 'HH:mm' } },
+          ticks: { source: 'data', color: '#cbd5e1', maxRotation: 0, autoSkip: true },
+          grid: { color: 'rgba(148,163,184,0.15)' } }
+      : { type: 'category', ticks: { color: '#cbd5e1', maxRotation: 0, autoSkip: true },
+          grid: { color: 'rgba(148,163,184,0.15)' } };
+
+    const data = adapterReady ? { datasets } : { labels: xs, datasets };
+    const options = {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      scales: {
+        x: xScale,
+        y: {
+          ticks: { color: '#cbd5e1' },
+          grid: { color: 'rgba(148,163,184,0.15)' },
+          title: { display: true, text: 'CHF/kWh', color: '#cbd5e1' }
+        }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (items) => {
+              const p = points[items?.[0]?.dataIndex];
+              if (!p) return '';
+              const d = new Date(p.x);
+              return isNaN(d) ? String(p.x) : d.toLocaleString(undefined,
+                { hour: '2-digit', minute: '2-digit', weekday: 'short', month: 'short', day: '2-digit' });
+            },
+            label: (ctx) => {
+              const p = points[ctx.dataIndex];
+              return ctx.dataset.type === 'line'
+                ? ` Feed-in: ${fmt(p.f)} CHF/kWh`
+                : ` Purchase: ${fmt(p.y)} CHF/kWh`;
+            },
+            footer: (items) => {
+              if (!showFeedin) return '';
+              const p = points[items?.[0]?.dataIndex];
+              return p ? `Difference: ${fmt(p.y - p.f)} CHF/kWh` : '';
             }
           }
         }
-      };
-    }
+      }
+    };
 
     chart = new Chart(ctx, { data, options });
   }
@@ -400,9 +432,15 @@ print <<'JAVASCRIPT';
 
     if (items.length === 0) {
       next24Note.textContent = 'No hourly data available. Press "Fetch now".';
+      next24Note.style.display = '';
       next24Table.style.display = 'none';
       return;
     }
+
+    const days = feedinDays();
+    const showFeedin = items.some(h => days.has(String(h.hour_start).slice(0, 10)));
+    document.querySelectorAll('#next24h-table .feedin-col')
+      .forEach(el => { el.style.display = showFeedin ? '' : 'none'; });
 
     next24Body.innerHTML = '';
     for (const h of items) {
@@ -412,11 +450,18 @@ print <<'JAVASCRIPT';
       const d = new Date(h.hour_start);
       tdTime.textContent = isNaN(d)
         ? h.hour_start
-        : d.toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute:  '2-digit', month: 'short', day: '2-digit' }).replace(',','');
+        : d.toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit', month: 'short', day: '2-digit' }).replace(',','');
       tdCost.textContent = Number(h.avg_total_chf || 0).toFixed(4);
       tdCost.className = 'cost';
       tr.appendChild(tdTime);
       tr.appendChild(tdCost);
+      if (showFeedin) {
+        const tdFeed = document.createElement('td');
+        tdFeed.className = 'cost';
+        tdFeed.textContent = days.has(String(h.hour_start).slice(0, 10))
+          ? Number(h.avg_feed_in_chf_per_kwh || 0).toFixed(4) : '–';
+        tr.appendChild(tdFeed);
+      }
       next24Body.appendChild(tr);
     }
     next24Note.style.display = 'none';
@@ -530,6 +575,10 @@ print <<'JAVASCRIPT';
   });
 
   viewSel.addEventListener('change', () => renderChart(viewSel.value));
+  feedinToggle.addEventListener('change', () => {
+    try { localStorage.setItem('ekz_show_feedin', feedinToggle.checked ? '1' : '0'); } catch {}
+    renderChart(viewSel.value);
+  });
 
   // Initial load: read stored prices only (no download, no MQTT/Influx publish)
   (async () => {
