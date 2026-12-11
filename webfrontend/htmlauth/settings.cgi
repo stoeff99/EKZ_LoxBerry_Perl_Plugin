@@ -58,6 +58,14 @@ for my $k (qw/
 /) {
   $esc{$k} = h($cfg->{$k}//'');
 }
+# Warn while the fallback still uses the tariff EKZ retires on 31.12.2026
+my $fallback_tariff_warning = '';
+if (($cfg->{fallback_tariff_name} // 'integrated_400D') eq 'integrated_400D') {
+  $fallback_tariff_warning = '<div class="hint small" style="color:#b00">'
+    . '<b>integrated_400D</b> is discontinued from 01.01.2027. Choose your location cluster '
+    . '(integrated_400D1&ndash;4, shown in the myEKZ portal) or integrated_400D_E for EKZ Einsiedeln.'
+    . '</div>';
+}
 my $checked_mqtt_enabled      = $cfg->{mqtt_enabled} ? 'checked' : '';
 my $checked_publish_relative  = $cfg->{publish_relative_hourly} ? 'checked' : '';
 my $checked_influx_enabled    = $cfg->{influx_enabled} ? 'checked' : '';
@@ -221,7 +229,17 @@ print <<"HTML_HEAD";
           <label>Hourly averages topic (computed hourly means)</label>
           <input name="mqtt_topic_hourly" type="text" size="50" value="$esc{mqtt_topic_hourly}">
           <label>Fallback tariff name</label>
-          <input name="fallback_tariff_name" type="text" value="$esc{fallback_tariff_name}">
+          <input name="fallback_tariff_name" type="text" list="fallback_tariff_names" value="$esc{fallback_tariff_name}">
+          <datalist id="fallback_tariff_names">
+            <option value="integrated_400D1">EKZ cluster 1 (from 2027)</option>
+            <option value="integrated_400D2">EKZ cluster 2 (from 2027)</option>
+            <option value="integrated_400D3">EKZ cluster 3 (from 2027)</option>
+            <option value="integrated_400D4">EKZ cluster 4 (from 2027)</option>
+            <option value="integrated_400D_E">EKZ Einsiedeln</option>
+            <option value="integrated_400D">EKZ (until 31.12.2026)</option>
+          </datalist>
+          <div class="hint small">Only used when the linked customer tariffs (/customerTariffs) are unavailable.</div>
+          $fallback_tariff_warning
         </fieldset>
 
         <fieldset>
@@ -263,7 +281,7 @@ print <<"HTML_HEAD";
           <label>Fetch frequency</label>
           <select name="fetch_schedule">
             <option value="1"  $sel_schedule_1>1x per day (at 19:00)</option>
-            <option value="2"  $sel_schedule_2>2x per day (at 06:00 and 19:00)</option>
+            <option value="2"  $sel_schedule_2>2x per day (at 07:00 and 19:00)</option>
             <option value="12" $sel_schedule_12>12x per day (every 2 hours, even hours)</option>
             <option value="24" $sel_schedule_24>24x per day (every hour)</option>
           </select>
@@ -333,7 +351,9 @@ sub update_cron_schedule {
   my $cron_content;
 
   # Run CGI directly with Perl to avoid any web auth/session
-  my $run_cmd     = "/usr/bin/env perl \"$lbphtmlauthdir/run_rolling_fetch.cgi\" >/dev/null 2>&1";
+  # Runs in the background: shortly after 19:00 the fetch waits for EKZ to
+  # publish (grace period) and must not block the other hourly cron jobs.
+  my $run_cmd     = "/usr/bin/env perl \"$lbphtmlauthdir/run_rolling_fetch.cgi\" >/dev/null 2>&1 &";
   my $compute_cmd = "/usr/bin/env perl \"$lbphtmlauthdir/compute_costs.cgi\" >/dev/null 2>&1";
 
   # Paths for wrappers
@@ -342,7 +362,7 @@ sub update_cron_schedule {
 
   # Decide fetch wrapper content based on schedule
   if ($schedule && $schedule eq '1') {
-    # Once per day at 19:00
+    # Once per day at 19:00 (the fetch waits out the grace period itself)
     $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
     $cron_content = <<"BASH";
 #!/bin/bash
@@ -353,12 +373,12 @@ fi
 BASH
   }
   elsif ($schedule && $schedule eq '2') {
-    # Twice per day at 06:00 and 19:00
+    # Twice per day at 07:00 and 19:00
     $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
     $cron_content = <<"BASH";
 #!/bin/bash
 HOUR=\$(date +\\%H)
-if [[ "\$HOUR" == "06" || "\$HOUR" == "19" ]]; then
+if [[ "\$HOUR" == "07" || "\$HOUR" == "19" ]]; then
   $run_cmd
 fi
 BASH
@@ -369,7 +389,7 @@ BASH
     $cron_content = <<"BASH";
 #!/bin/bash
 HOUR=\$(date +\\%H)
-if (( \$HOUR % 2 == 0 )); then
+if (( 10#\$HOUR % 2 == 0 )); then
   $run_cmd
 fi
 BASH

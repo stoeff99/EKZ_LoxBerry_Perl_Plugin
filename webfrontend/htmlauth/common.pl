@@ -340,7 +340,8 @@ sub publish_mqtt {
         $ok = 0;
         my $logfile = File::Spec->catfile($LBPDATADIR, 'fetch.log');
         if (open my $lf, '>>', $logfile) {
-          print $lf scalar(localtime) . " - MQTT publish via mosquitto_pub failed (exit=$exit) cmd=[", join(' ', @cmd), "]\n";
+          # Do not log the command line: it contains the MQTT password
+          print $lf scalar(localtime) . " - MQTT publish via mosquitto_pub failed (exit=$exit) host=$host port=$port topic=$topic\n";
           close $lf;
         }
       }
@@ -518,6 +519,31 @@ sub _normalize_payload {
   return $p;
 }
 
+# Tariff name used for the public /tariffs fallback.
+# EKZ retires 'integrated_400D' on 31.12.2026. From 2027 customers in the EKZ
+# area must use their location cluster ('integrated_400D1'..'integrated_400D4',
+# shown in the myEKZ portal); EKZ Einsiedeln keeps 'integrated_400D_E'.
+# The cluster cannot be derived automatically, so we only warn loudly.
+sub legacy_tariff_name_expired {
+  my ($name, $start_iso) = @_;
+  return 0 unless defined $name && $name eq 'integrated_400D';
+  my ($year) = ($start_iso // '') =~ /^(\d{4})-/;
+  return (defined $year && $year >= 2027) ? 1 : 0;
+}
+
+sub effective_fallback_tariff_name {
+  my ($cfg, $start_iso) = @_;
+  my $name = $cfg->{fallback_tariff_name};
+  $name = 'integrated_400D' if !defined $name || $name eq '';
+  if (legacy_tariff_name_expired($name, $start_iso)) {
+    my $msg = "fallback_tariff_name 'integrated_400D' is discontinued from 2027-01-01. "
+            . "Set it to your cluster (integrated_400D1..integrated_400D4, see myEKZ) "
+            . "or integrated_400D_E for EKZ Einsiedeln in the plugin settings.";
+    eval { LOGWARN($msg); 1; } or warn "$msg\n";
+  }
+  return $name;
+}
+
 sub fetch_window {
   my ($cfg, $access, $start_iso, $end_iso) = @_;
 
@@ -571,7 +597,7 @@ sub fetch_window {
 
   # 2) Try public /tariffs with fallback_tariff_name (if set)
   my $pub_payload;
-  my $tariff_name = $cfg->{fallback_tariff_name} // '';
+  my $tariff_name = effective_fallback_tariff_name($cfg, $start_iso);
 
   if ($tariff_name ne '') {
     my $pub_params = {

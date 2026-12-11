@@ -151,7 +151,7 @@ Key fields in the JSON:
 - `scope`, `response_mode`, `timezone`
 - `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password`
 - `mqtt_topic_raw`, `mqtt_topic_summary`
-- `fallback_tariff_name`
+- `fallback_tariff_name` (public fallback tariff; see “Fallback tariff name and the 2027 location clusters”)
 - `retries` (HTTP/API retry attempts)
 - `token_store_path` (optional custom path for tokens)
 - `fetch_schedule` (see Scheduling below)
@@ -201,6 +201,27 @@ monthly fee separately (e.g. fee ÷ days in month per day) to Σ(kWh × price).
 
 The old behaviour can be restored with `"include_fixed_fees_in_total": true` in the config (not recommended).
 
+### Feed-in tariff (from 2027)
+
+If your plant is paid the dynamic EKZ feed-in tariff, `/customerTariffs` returns an extra `feed_in` component
+from 01.01.2027 (already including the HKN remuneration where it applies). The plugin keeps it in the stored
+tariff files and publishes it separately; it is never added to the purchase price:
+
+- intervals: `feed_in_chf_per_kwh`
+- hourly and relative: `avg_feed_in_chf_per_kwh`
+- InfluxDB: fields `feed_in_chf_per_kwh` / `avg_feed_in_chf_per_kwh`
+
+The value is `0` when EKZ returns no `feed_in` component (no dynamic feed-in tariff, or before 2027).
+In production this tariff is only available through the linked customer tariffs, not the public fallback.
+
+### Fallback tariff name and the 2027 location clusters
+
+`fallback_tariff_name` is only used when the linked customer tariffs are unavailable. EKZ retires
+`integrated_400D` on 31.12.2026. From 2027 set it to the cluster shown for your connection in the myEKZ
+portal: `integrated_400D1`, `integrated_400D2`, `integrated_400D3` or `integrated_400D4`.
+EKZ Einsiedeln customers keep `integrated_400D_E`. The plugin logs a warning and the settings page shows
+a notice while the old name is still set. Linked customer tariffs switch cluster automatically.
+
 ---
 
 ## Scheduling (cron)
@@ -212,10 +233,17 @@ Schedules are hour‑based for reliability:
 - 12× per day (every 2 hours, even hours)
 - 24× per day (every hour)
 
+EKZ publishes tomorrow's prices around 19:00. A scheduled run that starts within the grace period
+(`publish_grace_minutes`, default 5) after 19:00 waits until it is over and then fetches, so the
+19:00 run is not lost.
+
 Implementation details:
 - A small wrapper script is written to LoxBerry’s `cron.hourly` directory.
-- The wrapper checks the current hour and executes the fetch CGIs via Perl:
+- The wrapper checks the current hour and starts the fetch CGI via Perl in the background
+  (so the grace-period wait does not delay other hourly jobs):
   `/usr/bin/env perl "<path>/run_rolling_fetch.cgi"`
+- Wrappers are rewritten when you save the settings. After updating the plugin, open Settings and press
+  Save once; the grace-period wait works without that.
 
 After saving settings, verify:
 - Wrapper exists and is executable:

@@ -88,6 +88,14 @@ sub _ordered_block {
     regional_fees   => _ordered_cost_array($p->{regional_fees}),
     metering        => _ordered_cost_array($p->{metering}),
   );
+  # Keep any further tariff components EKZ returns (e.g. 'feed_in' for the
+  # dynamic feed-in tariff incl. HKN from 2027, refund tariffs). They are not
+  # part of the purchase price but must not be dropped.
+  for my $k (sort keys %$p) {
+    next if exists $o{$k};
+    next unless ref($p->{$k}) eq 'ARRAY';
+    $o{$k} = _ordered_cost_array($p->{$k});
+  }
   return \%o;
 }
 
@@ -282,6 +290,15 @@ sub save_raw_payload {
 }
 
 # --------------------------
+# Schedule helpers
+# --------------------------
+sub timelocal_posix {
+  my ($sec, $min, $hour, $mday, $mon, $year) = @_;
+  return POSIX::mktime($sec, $min, $hour, $mday, $mon, $year, 0, 0, -1);
+}
+
+
+# --------------------------
 # Ring buffer storage for fetch records
 # --------------------------
 sub save_fetch_record {
@@ -362,31 +379,11 @@ my $ok = eval {
     grace_minutes => $grace,
   });
 
-  my $last_file = File::Spec->catfile($lbpdatadir, 'last_fetch.json');
-
   if (! $force) {
-    if (($schedule // '') eq '1') {
-      if (-f $last_file) {
-        if (open my $lf, '<', $last_file) {
-          local $/ = undef;
-          my $raw = <$lf>;
-          close $lf;
-          my $j = eval { decode_json($raw) } || {};
-          my $last_ts = $j->{last_success_epoch};
-          if (defined $last_ts && same_calendar_day(time, $last_ts)) {
-            log_event($cfg, $rid, 'skip', { reason => 'already_fetched_today', last_success_epoch => $last_ts });
-            LOGINF("Skipped fetch:  already fetched today (once-per-day schedule)");
-            print JSON::PP->new->encode({ skipped => JSON::PP::true, reason => 'already_fetched_today' });
-            return 1;
-          }
-        }
-      }
-    }
-
     my $hour = (localtime(time))[2];
     my $allowed = 0;
-    if    ($schedule eq '1')  { $allowed = ($hour >= 19) ? 1 : 0; }   # any time after 19:00
-    elsif ($schedule eq '2')  { $allowed = ($hour == 6 || $hour == 19) ? 1 : 0; }
+    if    ($schedule eq '1')  { $allowed = ($hour == 19) ? 1 : 0; }                 # 19:00
+    elsif ($schedule eq '2')  { $allowed = ($hour == 7 || $hour == 19) ? 1 : 0; }   # 07:00 and 19:00
     elsif ($schedule eq '12') { $allowed = ($hour % 2 == 0) ? 1 : 0; }
     elsif ($schedule eq '24') { $allowed = 1; }
     else                      { $allowed = 0; }
@@ -422,6 +419,20 @@ my $ok = eval {
     ($start_iso, $end_iso) = build_today_window();
     log_event($cfg, $rid, 'window', { kind => 'today', from => $start_iso, to => $end_iso });
   } else {
+    if ($now_hour == 19 && $now_min < $grace && ! $force) {
+      # Scheduled run (cron) shortly after 19:00: EKZ may not have published yet.
+      # Wait until the grace period is over instead of skipping the whole day.
+      my $grace_end = timelocal_posix(0, $grace, 19, @lt[3,4,5]);
+      my $wait = $grace_end - time() + 10;
+      if ($wait > 0) {
+        log_event($cfg, $rid, 'grace_wait', { minute => $now_min, grace_minutes => $grace, wait_sec => $wait });
+        LOGINF(sprintf("Within grace period (minute=%d grace=%d): waiting %d s before next-day fetch", $now_min, $grace, $wait));
+        sleep $wait;
+      }
+      $now_epoch = time();
+      @lt = localtime($now_epoch);
+      ($now_hour, $now_min) = @lt[2,1];
+    }
     if ($now_hour == 19 && $now_min < $grace) {
       log_event($cfg, $rid, 'skip', { reason => 'within_grace_period', minute => $now_min, grace_minutes => $grace });
       LOGINF("Skipping next-day fetch:  within grace period (minute=%d grace=%d)", $now_min, $grace);
@@ -491,7 +502,7 @@ my $ok = eval {
 
     if ($share < $INTEGRATED_NONZERO_THRESHOLD) {
       my $base = $cfg->{api_base};
-      my $tariff_name = $cfg->{fallback_tariff_name} // 'integrated_400D';
+      my $tariff_name = effective_fallback_tariff_name($cfg, $start_iso);
       LOGINF(sprintf("customerTariffs integrated CHF_kWh mostly zero (share=%.2f). Falling back to public tariff_name=%s", $share, $tariff_name));
       log_event($cfg, $rid, 'fallback_start', { reason => 'low_integrated_share', share => $share+0, tariff_name => $tariff_name });
       my $pub_payload;
@@ -504,7 +515,11 @@ my $ok = eval {
         );
         1;
       };
-      if ($ok_pub && defined $pub_payload && ref($pub_payload) eq 'HASH') {
+      # Only use the fallback if it actually returned intervals (e.g. the retired
+      # 'integrated_400D' returns an empty list for 2027 and would wipe the data).
+      my $pub_rows = (defined $pub_payload && ref($pub_payload) eq 'HASH')
+        ? ($pub_payload->{prices} // $pub_payload->{rows} // []) : [];
+      if ($ok_pub && ref($pub_rows) eq 'ARRAY' && @$pub_rows) {
         # Apply fixed regional fee to integrated for fallback result
         my $fee_kwh = ($cfg->{fallback_regional_fee_kwh} // $REGIONAL_FEE_FALLBACK_KWH) + 0;
         my $zero_reg = !! ($cfg->{fallback_zero_regional_when_applied} // JSON::PP::true);
@@ -521,7 +536,7 @@ my $ok = eval {
           zero_regional => ($zero_reg ? JSON::PP::true : JSON::PP::false),
         });
       } else {
-        LOGERR("Public fallback tariffs failed; keeping customerTariffs payload.  Error: " . ($@ // 'unknown'));
+        LOGERR("Public fallback tariffs failed or returned no intervals; keeping customerTariffs payload.  Error: " . ($@ || "empty response"));
         log_event($cfg, $rid, 'fallback_failed', { error => ($@ // 'unknown') });
       }
     } else {
@@ -626,7 +641,19 @@ my $ok = eval {
 
   # Trigger compute publishes
   my $compute = File::Spec->catfile($FindBin::Bin, 'compute_costs.cgi');
-  my $compute_rc = system('/usr/bin/perl', $compute);
+  # compute_costs.cgi prints its own CGI header and JSON report. Discard that
+  # output so it does not end up inside this script's JSON response.
+  my $compute_rc;
+  {
+    local $| = 1;  # flush what we already printed (our header) first
+    open(my $saved_out, '>&', \*STDOUT) or die "Cannot dup STDOUT: $!";
+    open(STDOUT, '>', '/dev/null') or die "Cannot redirect STDOUT: $!";
+    # Run without the browser's query string so ?force=1 etc. are not passed on
+    local $ENV{QUERY_STRING} = '';
+    local $ENV{REQUEST_METHOD} = 'GET';
+    $compute_rc = system('/usr/bin/perl', $compute);
+    open(STDOUT, '>&', $saved_out) or die "Cannot restore STDOUT: $!";
+  }
   my $compute_ok = ($compute_rc == 0);
   log_event($cfg, $rid, 'compute', { ok => ($compute_ok ? JSON::PP::true : JSON::PP::false), rc => ($compute_rc >> 8) });
   LOGINF("compute_costs.cgi invoked to publish intervals/hourly.");
