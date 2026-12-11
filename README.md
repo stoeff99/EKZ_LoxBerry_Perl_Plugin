@@ -229,21 +229,21 @@ a notice while the old name is still set. Linked customer tariffs switch cluster
 Schedules are hour‑based for reliability:
 
 - 1× per day at 19:00
-- 2× per day at 06:00 and 19:00
+- 2× per day at 07:00 and 19:00
 - 12× per day (every 2 hours, even hours)
 - 24× per day (every hour)
 
 EKZ publishes tomorrow's prices around 19:00. A scheduled run that starts within the grace period
-(`publish_grace_minutes`, default 5) after 19:00 waits until it is over and then fetches. For the 1× and 2×
-schedules the wrapper also runs at 20:00–23:00; those runs skip themselves once tomorrow's prices are
-stored completely, so they only act as retries (e.g. if EKZ published late or the API was unreachable).
+(`publish_grace_minutes`, default 5) after 19:00 waits until it is over and then fetches, so the
+19:00 run is not lost.
 
 Implementation details:
 - A small wrapper script is written to LoxBerry’s `cron.hourly` directory.
-- The wrapper checks the current hour and starts the fetch CGI via Perl in the background:
+- The wrapper checks the current hour and starts the fetch CGI via Perl in the background
+  (so the grace-period wait does not delay other hourly jobs):
   `/usr/bin/env perl "<path>/run_rolling_fetch.cgi"`
 - Wrappers are rewritten when you save the settings. After updating the plugin, open Settings and press
-  Save once to get the evening retries; the grace-period wait works without that.
+  Save once; the grace-period wait works without that.
 
 After saving settings, verify:
 - Wrapper exists and is executable:

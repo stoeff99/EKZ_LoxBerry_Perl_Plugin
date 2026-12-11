@@ -297,17 +297,6 @@ sub timelocal_posix {
   return POSIX::mktime($sec, $min, $hour, $mday, $mon, $year, 0, 0, -1);
 }
 
-# True if tariffs_tomorrow.json already holds a complete day for $start_iso
-# (enough intervals and a usable integrated price). Lets the once/twice-a-day
-# schedules retry each evening hour until tomorrow's prices are really stored.
-sub tomorrow_already_stored {
-  my ($start_iso) = @_;
-  my $doc = read_json_file(File::Spec->catfile($lbpdatadir, 'tariffs_tomorrow.json'), { silent => 1 });
-  return 0 unless $doc && ($doc->{from} // '') eq $start_iso;
-  my $rows = $doc->{prices} // $doc->{rows} // [];
-  return 0 unless ref($rows) eq 'ARRAY' && @$rows >= 92;   # 92/96/100 depending on DST
-  return integrated_nonzero_share($rows) >= $INTEGRATED_NONZERO_THRESHOLD ? 1 : 0;
-}
 
 # --------------------------
 # Ring buffer storage for fetch records
@@ -393,8 +382,8 @@ my $ok = eval {
   if (! $force) {
     my $hour = (localtime(time))[2];
     my $allowed = 0;
-    if    ($schedule eq '1')  { $allowed = ($hour >= 19) ? 1 : 0; }   # any time after 19:00
-    elsif ($schedule eq '2')  { $allowed = ($hour == 6 || $hour >= 19) ? 1 : 0; }  # 06:00 + evening (retries until tomorrow is stored)
+    if    ($schedule eq '1')  { $allowed = ($hour == 19) ? 1 : 0; }                 # 19:00
+    elsif ($schedule eq '2')  { $allowed = ($hour == 7 || $hour == 19) ? 1 : 0; }   # 07:00 and 19:00
     elsif ($schedule eq '12') { $allowed = ($hour % 2 == 0) ? 1 : 0; }
     elsif ($schedule eq '24') { $allowed = 1; }
     else                      { $allowed = 0; }
@@ -457,13 +446,6 @@ my $ok = eval {
     }
     LOGINF("Building NEXT-DAY window (tomorrow 00:00..24:00 local)");
     ($start_iso, $end_iso) = build_tomorrow_window();
-
-    if (! $force && ($schedule eq '1' || $schedule eq '2') && tomorrow_already_stored($start_iso)) {
-      log_event($cfg, $rid, 'skip', { reason => 'tomorrow_already_stored', from => $start_iso });
-      LOGINF("Skipped fetch: tomorrow's prices are already stored");
-      print JSON::PP->new->encode({ skipped => JSON::PP::true, reason => 'tomorrow_already_stored' });
-      return 1;
-    }
 
     if (! $force && $now_hour < 19) {
       log_event($cfg, $rid, 'skip', { reason => 'not_published_yet', current_hour => $now_hour });
