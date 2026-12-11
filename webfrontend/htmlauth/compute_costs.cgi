@@ -814,7 +814,8 @@ sub influx_write_lines {
 }
 
 my $influx_ok = 1;
-if ($cfg->{influx_enabled}) {
+# nopublish=1 (used by the web UI to draw the chart) must not write anything
+if ($cfg->{influx_enabled} && ! $nopublish) {
   my @influx_lines;
   my $source = $doc->{source} // 'unknown';
   my $ems = $cfg->{ems_instance_id} // '';

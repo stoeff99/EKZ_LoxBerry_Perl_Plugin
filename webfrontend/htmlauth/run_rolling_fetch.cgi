@@ -638,7 +638,19 @@ my $ok = eval {
 
   # Trigger compute publishes
   my $compute = File::Spec->catfile($FindBin::Bin, 'compute_costs.cgi');
-  my $compute_rc = system('/usr/bin/perl', $compute);
+  # compute_costs.cgi prints its own CGI header and JSON report. Discard that
+  # output so it does not end up inside this script's JSON response.
+  my $compute_rc;
+  {
+    local $| = 1;  # flush what we already printed (our header) first
+    open(my $saved_out, '>&', \*STDOUT) or die "Cannot dup STDOUT: $!";
+    open(STDOUT, '>', '/dev/null') or die "Cannot redirect STDOUT: $!";
+    # Run without the browser's query string so ?force=1 etc. are not passed on
+    local $ENV{QUERY_STRING} = '';
+    local $ENV{REQUEST_METHOD} = 'GET';
+    $compute_rc = system('/usr/bin/perl', $compute);
+    open(STDOUT, '>&', $saved_out) or die "Cannot restore STDOUT: $!";
+  }
   my $compute_ok = ($compute_rc == 0);
   log_event($cfg, $rid, 'compute', { ok => ($compute_ok ? JSON::PP::true : JSON::PP::false), rc => ($compute_rc >> 8) });
   LOGINF("compute_costs.cgi invoked to publish intervals/hourly.");

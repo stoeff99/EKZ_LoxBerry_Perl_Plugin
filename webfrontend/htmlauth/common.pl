@@ -340,7 +340,8 @@ sub publish_mqtt {
         $ok = 0;
         my $logfile = File::Spec->catfile($LBPDATADIR, 'fetch.log');
         if (open my $lf, '>>', $logfile) {
-          print $lf scalar(localtime) . " - MQTT publish via mosquitto_pub failed (exit=$exit) cmd=[", join(' ', @cmd), "]\n";
+          # Do not log the command line: it contains the MQTT password
+          print $lf scalar(localtime) . " - MQTT publish via mosquitto_pub failed (exit=$exit) host=$host port=$port topic=$topic\n";
           close $lf;
         }
       }

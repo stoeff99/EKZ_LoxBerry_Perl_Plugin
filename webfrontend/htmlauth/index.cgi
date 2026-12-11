@@ -42,7 +42,11 @@ print <<"HTML_HEAD";
     .btn:hover { background:#111827 }
     .btn:disabled { opacity: 0.5; cursor:not-allowed; }
     select { padding:.35rem .6rem; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:#0b1220; color:#e5e7eb }
-    .status { margin:.4rem 0 .3rem 0; font-size:.9rem }
+    .status { margin:.4rem 0 .3rem 0; font-size:.9rem; padding:.35rem .6rem; border-radius:8px; border:1px solid transparent; }
+    .status.ok   { color:#bbf7d0; background:rgba(22,163,74,.15);  border-color:rgba(22,163,74,.45); }
+    .status.warn { color:#fde68a; background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.45); }
+    .status.err  { color:#fecaca; background:rgba(239,68,68,.15);  border-color:rgba(239,68,68,.5); }
+    .status a { color:inherit; text-decoration:underline; }
 
     /* Day navigation buttons */
     .day-nav { display:flex; gap: 0.5rem; align-items:center; margin-bottom:0.75rem; }
@@ -72,7 +76,7 @@ print <<"HTML_HEAD";
 
   <div class="nav-actions">
     <a class="btn btn-primary" href="start.cgi"><span class="emoji">🔐</span> Sign in (OIDC)</a>
-    <a class="btn btn-green"   href="run_rolling_fetch.cgi"><span class="emoji">⚡</span> Fetch now</a>
+    <a class="btn btn-green"   href="run_rolling_fetch.cgi" id="navFetch"><span class="emoji">⚡</span> Fetch now</a>
     <a class="btn btn-slate"   href="health.cgi"><span class="emoji">🩺</span> Health</a>
     <a class="btn btn-primary" href="settings.cgi"><span class="emoji">⚙️</span> Settings</a>
   </div>
@@ -88,7 +92,7 @@ print <<"HTML_HEAD";
       </div>
 
       <div class="controls">
-        <button id="btnFetch" class="btn"><span class="emoji">⚡</span> Fetch now and draw</button>
+        <button id="btnFetch" class="btn"><span class="emoji">⚡</span> Fetch now</button>
         <label for="view" class="sr-only">View</label>
         <select id="view">
           <option value="intervals" selected>15‑minute intervals (total)</option>
@@ -96,7 +100,7 @@ print <<"HTML_HEAD";
         </select>
         <span class="muted small">Bars colored by relative level (very low → very high)</span>
       </div>
-      <div id="status" class="status muted">Press "Fetch now and draw".  This fetches (backend), computes for UI (no MQTT), then renders.</div>
+      <div id="status" class="status muted" role="status" aria-live="polite">Loading…</div>
       <div id="chartwrap">
         <canvas id="priceChart" aria-label="Price chart" role="img"></canvas>
       </div>
@@ -137,6 +141,7 @@ print <<'JAVASCRIPT';
   const status = $('#status');
   const viewSel = $('#view');
   const btnFetch = $('#btnFetch');
+  const navFetch = $('#navFetch');
   const btnPrevDay = $('#btnPrevDay');
   const btnNextDay = $('#btnNextDay');
   const dayLabel = $('#dayLabel');
@@ -150,9 +155,12 @@ print <<'JAVASCRIPT';
   let lastReport = null;
   let currentDayOffset = 0; // 0 = today, 1 = tomorrow
 
-  function setStatus(msg, isError=false) {
+  // kind: 'info' | 'ok' | 'warn' | 'err' (true = 'err' for older calls)
+  function setStatus(msg, kind='info') {
+    if (kind === true) kind = 'err';
+    if (kind === false) kind = 'info';
     status.textContent = msg;
-    status.style.color = isError ? '#ef4444' : '#94a3b8';
+    status.className = 'status ' + (kind === 'info' ? 'muted' : kind);
   }
 
   function updateDayNavigation() {
@@ -288,7 +296,7 @@ print <<'JAVASCRIPT';
     // Show message if no data for selected day
     if (points.length === 0) {
       const dayName = currentDayOffset === 0 ?  'today' : currentDayOffset === 1 ?  'tomorrow' : 'this day';
-      setStatus(`No data available for ${dayName}. Try fetching data.`, false);
+      setStatus(`No data available for ${dayName}. Try fetching data.`, 'warn');
     }
 
     let data, options;
@@ -390,7 +398,7 @@ print <<'JAVASCRIPT';
       .slice(0, 24);
 
     if (items.length === 0) {
-      next24Note.textContent = 'No hourly data available.  Click "Fetch now and draw". ';
+      next24Note.textContent = 'No hourly data available. Press "Fetch now".';
       next24Table.style.display = 'none';
       return;
     }
@@ -414,41 +422,97 @@ print <<'JAVASCRIPT';
     next24Table.style.display = '';
   }
 
-  async function fetchBackendAndCompute() {
-    setStatus('Fetching (backend)…');
-    const r1 = await fetch('run_rolling_fetch.cgi? force=1', { cache: 'no-store' });
-    if (!r1.ok) throw new Error('Fetch backend failed:  HTTP ' + r1.status);
+  const SKIP_REASONS = {
+    within_grace_period: 'EKZ publishes tomorrow\'s prices shortly after 19:00. Please try again in a few minutes.',
+    not_published_yet:   'Tomorrow\'s prices are not published yet (after 19:00).',
+    not_scheduled_now:   'Fetch skipped by the schedule.',
+    already_fetched_today: 'Already fetched today.',
+  };
 
-    setStatus('Computing costs for UI…');
-    const r2 = await fetch('compute_costs.cgi? nopublish=1', { cache: 'no-store' });
-    if (!r2.ok) throw new Error('compute_costs failed: HTTP ' + r2.status);
-    lastReport = await r2.json();
-
-    if (lastReport && lastReport.error) {
-      throw new Error('compute_costs error: ' + (lastReport.message || lastReport.error));
-    }
-
-    setStatus('Rendering…');
+  async function loadComputed() {
+    const r = await fetch('compute_costs.cgi?nopublish=1', { cache: 'no-store' });
+    if (!r.ok) throw new Error('Computing prices failed: HTTP ' + r.status);
+    const rep = await r.json();
+    if (rep && rep.error) throw new Error('Computing prices failed: ' + (rep.message || rep.error));
+    lastReport = rep;
+    updateDayNavigation();
     await renderChart(viewSel.value);
     fillNext24Hours();
-
-    const ic = (lastReport && lastReport.interval_count_output) || 0;
-    const hc = (lastReport && lastReport.hour_count_output) || 0;
-    setStatus(`Ready.Intervals: ${ic}, hours: ${hc}.`);
   }
 
-  btnFetch.addEventListener('click', async (e) => {
+  // Runs the backend fetch, then redraws chart and table without leaving the page.
+  async function fetchBackendAndCompute() {
+    setStatus('Downloading prices from EKZ…');
+    const r1 = await fetch('run_rolling_fetch.cgi?force=1', { cache: 'no-store' });
+    if (!r1.ok) throw new Error('Download failed: HTTP ' + r1.status);
+    let res;
+    try { res = await r1.json(); } catch { throw new Error('Download failed: unexpected response from run_rolling_fetch.cgi'); }
+
+    if (res.error === 'link_required' && res.linking_process_redirect_uri) {
+      status.className = 'status warn';
+      status.textContent = 'Your EMS is not linked to your EKZ account yet. ';
+      const a = document.createElement('a');
+      a.href = res.linking_process_redirect_uri;
+      a.textContent = 'Complete linking';
+      status.appendChild(a);
+      return;
+    }
+    if (res.error === 'not_signed_in') {
+      setStatus('Not signed in to EKZ. Use "Sign in (OIDC)" first.', 'warn');
+      return;
+    }
+    if (res.error) throw new Error('Download failed: ' + (res.message || res.error));
+    if (res.skipped) {
+      setStatus(SKIP_REASONS[res.reason] || ('Fetch skipped: ' + res.reason), 'warn');
+      return;
+    }
+
+    // Show the day that was just downloaded (after 19:00 that is tomorrow)
+    const fetchedStart = Date.parse(res.from || '');
+    if (!isNaN(fetchedStart)) {
+      const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+      const f0 = new Date(fetchedStart); f0.setHours(0, 0, 0, 0);
+      const off = Math.round((f0 - t0) / 86400000);
+      if (off === 0 || off === 1) currentDayOffset = off;
+    }
+
+    setStatus('Updating chart…');
+    await loadComputed();
+
+    const n = res.interval_count || 0;
+    const day = (res.from || '').slice(0, 10);
+    const src = res.source === 'customer' ? 'your EKZ customer tariff'
+              : res.source === 'public' ? 'the public EKZ tariff' : (res.source || 'EKZ');
+    const at = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    if (n === 0) {
+      setStatus(`EKZ returned no prices for ${day || 'the requested day'}. Chart shows the last stored data.`, 'warn');
+    } else {
+      setStatus(`✓ Downloaded ${n} prices for ${day} from ${src} at ${at}. Chart updated.`, 'ok');
+    }
+  }
+
+  async function onFetchClick(e) {
     e.preventDefault();
-    const btn = e.currentTarget;
-    btn.disabled = true;
+    if (btnFetch.disabled) return;
+    btnFetch.disabled = true;
+    navFetch.setAttribute('aria-disabled', 'true');
+    navFetch.style.pointerEvents = 'none';
+    navFetch.style.opacity = '0.6';
+    status.scrollIntoView({ behavior: 'smooth', block: 'center' });
     try {
       await fetchBackendAndCompute();
     } catch (err) {
-      setStatus(err.message, true);
+      setStatus(err.message, 'err');
     } finally {
-      btn.disabled = false;
+      btnFetch.disabled = false;
+      navFetch.removeAttribute('aria-disabled');
+      navFetch.style.pointerEvents = '';
+      navFetch.style.opacity = '';
     }
-  });
+  }
+
+  btnFetch.addEventListener('click', onFetchClick);
+  navFetch.addEventListener('click', onFetchClick);
 
   btnPrevDay.addEventListener('click', async () => {
     if (currentDayOffset > 0) {
@@ -466,30 +530,15 @@ print <<'JAVASCRIPT';
 
   viewSel.addEventListener('change', () => renderChart(viewSel.value));
 
-  // Initial load:   compute only (no fetch)
+  // Initial load: read stored prices only (no download, no MQTT/Influx publish)
   (async () => {
     try {
-      setStatus('Loading computed costs…');
-      const r = await fetch('compute_costs.cgi? nopublish=1', { cache: 'no-store' });
-      if (!r.ok) throw new Error('compute_costs failed:  HTTP ' + r.status);
-      lastReport = await r.json();
-
-      // DEBUG: Log the response
-      console.log('Loaded data:', lastReport);
-      console.log('Intervals count:', lastReport.intervals ?  lastReport.intervals.length : 'none');
-      console.log('Hourly count:', lastReport.hourly ? lastReport.hourly.length : 'none');
-
-      if (lastReport && lastReport.error) {
-        throw new Error('compute_costs error: ' + (lastReport.message || lastReport.error));
-      }
-
-      updateDayNavigation();
-      await renderChart(viewSel.value);
-      fillNext24Hours();
-      setStatus('Ready.');
+      setStatus('Loading stored prices…');
+      await loadComputed();
+      setStatus('Showing stored prices. Press "Fetch now" to download the latest from EKZ.');
     } catch (err) {
       console.error('Load error:', err);
-      setStatus(err.message, true);
+      setStatus(err.message, 'err');
     }
   })();
 })();
