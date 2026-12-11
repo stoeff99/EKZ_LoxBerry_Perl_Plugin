@@ -58,6 +58,14 @@ for my $k (qw/
 /) {
   $esc{$k} = h($cfg->{$k}//'');
 }
+# Warn while the fallback still uses the tariff EKZ retires on 31.12.2026
+my $fallback_tariff_warning = '';
+if (($cfg->{fallback_tariff_name} // 'integrated_400D') eq 'integrated_400D') {
+  $fallback_tariff_warning = '<div class="hint small" style="color:#b00">'
+    . '<b>integrated_400D</b> is discontinued from 01.01.2027. Choose your location cluster '
+    . '(integrated_400D1&ndash;4, shown in the myEKZ portal) or integrated_400D_E for EKZ Einsiedeln.'
+    . '</div>';
+}
 my $checked_mqtt_enabled      = $cfg->{mqtt_enabled} ? 'checked' : '';
 my $checked_publish_relative  = $cfg->{publish_relative_hourly} ? 'checked' : '';
 my $checked_influx_enabled    = $cfg->{influx_enabled} ? 'checked' : '';
@@ -221,7 +229,17 @@ print <<"HTML_HEAD";
           <label>Hourly averages topic (computed hourly means)</label>
           <input name="mqtt_topic_hourly" type="text" size="50" value="$esc{mqtt_topic_hourly}">
           <label>Fallback tariff name</label>
-          <input name="fallback_tariff_name" type="text" value="$esc{fallback_tariff_name}">
+          <input name="fallback_tariff_name" type="text" list="fallback_tariff_names" value="$esc{fallback_tariff_name}">
+          <datalist id="fallback_tariff_names">
+            <option value="integrated_400D1">EKZ cluster 1 (from 2027)</option>
+            <option value="integrated_400D2">EKZ cluster 2 (from 2027)</option>
+            <option value="integrated_400D3">EKZ cluster 3 (from 2027)</option>
+            <option value="integrated_400D4">EKZ cluster 4 (from 2027)</option>
+            <option value="integrated_400D_E">EKZ Einsiedeln</option>
+            <option value="integrated_400D">EKZ (until 31.12.2026)</option>
+          </datalist>
+          <div class="hint small">Only used when the linked customer tariffs (/customerTariffs) are unavailable.</div>
+          $fallback_tariff_warning
         </fieldset>
 
         <fieldset>

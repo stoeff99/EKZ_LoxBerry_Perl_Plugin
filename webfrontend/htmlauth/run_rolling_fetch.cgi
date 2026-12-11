@@ -88,6 +88,14 @@ sub _ordered_block {
     regional_fees   => _ordered_cost_array($p->{regional_fees}),
     metering        => _ordered_cost_array($p->{metering}),
   );
+  # Keep any further tariff components EKZ returns (e.g. 'feed_in' for the
+  # dynamic feed-in tariff incl. HKN from 2027, refund tariffs). They are not
+  # part of the purchase price but must not be dropped.
+  for my $k (sort keys %$p) {
+    next if exists $o{$k};
+    next unless ref($p->{$k}) eq 'ARRAY';
+    $o{$k} = _ordered_cost_array($p->{$k});
+  }
   return \%o;
 }
 
@@ -491,7 +499,7 @@ my $ok = eval {
 
     if ($share < $INTEGRATED_NONZERO_THRESHOLD) {
       my $base = $cfg->{api_base};
-      my $tariff_name = $cfg->{fallback_tariff_name} // 'integrated_400D';
+      my $tariff_name = effective_fallback_tariff_name($cfg, $start_iso);
       LOGINF(sprintf("customerTariffs integrated CHF_kWh mostly zero (share=%.2f). Falling back to public tariff_name=%s", $share, $tariff_name));
       log_event($cfg, $rid, 'fallback_start', { reason => 'low_integrated_share', share => $share+0, tariff_name => $tariff_name });
       my $pub_payload;

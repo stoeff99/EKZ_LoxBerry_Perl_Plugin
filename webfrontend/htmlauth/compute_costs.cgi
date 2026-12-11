@@ -103,6 +103,16 @@ sub kwh_total_for_block {
   }
 }
 
+# Feed-in remuneration (CHF/kWh) for this interval. From 2027 EKZ returns a
+# 'feed_in' component via /customerTariffs for plants on the dynamic feed-in
+# tariff (already including HKN remuneration where applicable). It is reported
+# separately and never added to the purchase price. 0 when not present.
+sub feed_in_kwh_for_block {
+  my ($b) = @_;
+  return 0 unless ref($b) eq 'HASH';
+  return get_unit_value($b->{feed_in}, 'CHF_kWh');
+}
+
 sub monthly_M_total_for_block {
   my ($b) = @_;
   return 0 unless ref($b) eq 'HASH';
@@ -213,6 +223,10 @@ sub verify_and_reformat_prices {
       integrated => $p->{integrated},
       regional_fees => $p->{regional_fees},
       metering => $p->{metering},
+      # Optional components (e.g. 'feed_in' from 2027) are passed through unchanged
+      (map { ($_ => $p->{$_}) }
+        grep { !/^(?:start_timestamp|end_timestamp|electricity|grid|integrated|regional_fees|metering)$/
+               && ref($p->{$_}) eq 'ARRAY' } keys %$p),
     };
   }
   
@@ -253,6 +267,7 @@ sub build_canonical_tariff_data {
     my $hours_in_month = days_in_month($Y, $M) * 24;
     
     my $kwh_total = kwh_total_for_block($b);
+    my $feed_in = feed_in_kwh_for_block($b);
     my $monthly_m = monthly_M_total_for_block($b);
     my $fixed_per_hour = $hours_in_month ? ($monthly_m / $hours_in_month) : 0;
     # Fixed monthly fees (CHF_M) are a per-month charge, independent of consumption.
@@ -269,6 +284,7 @@ sub build_canonical_tariff_data {
       chf_per_kwh_sum => $kwh_total + 0,
       chf_m_per_hour => $fixed_per_hour + 0,
       total_chf => $sum_total + 0,
+      feed_in_chf_per_kwh => $feed_in + 0,
       month_hours_used => $hours_in_month + 0,
     };
     
@@ -302,6 +318,7 @@ sub build_canonical_tariff_data {
     my $hours_in_month = days_in_month($Y, $M) * 24;
     
     my $kwh_total = kwh_total_for_block($b);
+    my $feed_in = feed_in_kwh_for_block($b);
     my $monthly_m = monthly_M_total_for_block($b);
     my $fixed_per_hour = $hours_in_month ? ($monthly_m / $hours_in_month) : 0;
     # Fixed monthly fees (CHF_M) are a per-month charge, independent of consumption.
@@ -317,6 +334,7 @@ sub build_canonical_tariff_data {
         kwh_sum => 0,
         fixed_sum => 0,
         total_sum => 0,
+        feed_in_sum => 0,
       };
     }
     
@@ -324,6 +342,7 @@ sub build_canonical_tariff_data {
     $hourly_map{$hour_epoch}{kwh_sum} += $kwh_total;
     $hourly_map{$hour_epoch}{fixed_sum} += $fixed_per_hour;
     $hourly_map{$hour_epoch}{total_sum} += $sum_total;
+    $hourly_map{$hour_epoch}{feed_in_sum} += $feed_in;
   }
   
   # Compute averages for hourly_map
@@ -333,12 +352,14 @@ sub build_canonical_tariff_data {
     $entry->{avg_total_chf} = ($entry->{total_sum} / $n) + 0;
     $entry->{avg_chf_per_kwh_sum} = ($entry->{kwh_sum} / $n) + 0;
     $entry->{avg_chf_m_per_hour} = ($entry->{fixed_sum} / $n) + 0;
+    $entry->{avg_feed_in_chf_per_kwh} = ($entry->{feed_in_sum} / $n) + 0;
     $entry->{intervals_count} = $n + 0;
     # Clean up temporary fields
     delete $entry->{n};
     delete $entry->{kwh_sum};
     delete $entry->{fixed_sum};
     delete $entry->{total_sum};
+    delete $entry->{feed_in_sum};
   }
   
   # Build hourly_list sorted by epoch
@@ -349,6 +370,7 @@ sub build_canonical_tariff_data {
       avg_total_chf => $hourly_map{$epoch}{avg_total_chf},
       avg_chf_per_kwh_sum => $hourly_map{$epoch}{avg_chf_per_kwh_sum},
       avg_chf_m_per_hour => $hourly_map{$epoch}{avg_chf_m_per_hour},
+      avg_feed_in_chf_per_kwh => $hourly_map{$epoch}{avg_feed_in_chf_per_kwh},
       intervals_count => $hourly_map{$epoch}{intervals_count},
     };
   }
@@ -406,6 +428,7 @@ sub build_canonical_tariff_data {
       chf_per_kwh_sum => ($src ? $src->{chf_per_kwh_sum} + 0 : 0),
       chf_m_per_hour => ($src ? $src->{chf_m_per_hour} + 0 : 0),
       total_chf => ($src ? $src->{total_chf} + 0 : 0),
+      feed_in_chf_per_kwh => ($src ? ($src->{feed_in_chf_per_kwh} // 0) + 0 : 0),
       month_hours_used => ($src ? $src->{month_hours_used} + 0 : 0),
     };
   }
@@ -576,6 +599,7 @@ for my $h_off (0..47) {
     avg_total_chf => ($src ? $src->{avg_total_chf} + 0 : 0),
     avg_chf_per_kwh_sum => ($src ? $src->{avg_chf_per_kwh_sum} + 0 : 0),
     avg_chf_m_per_hour => ($src ? $src->{avg_chf_m_per_hour} + 0 : 0),
+    avg_feed_in_chf_per_kwh => ($src ? ($src->{avg_feed_in_chf_per_kwh} // 0) + 0 : 0),
     intervals_count => ($src ? $src->{intervals_count} + 0 : 0),
   };
 }
@@ -613,17 +637,18 @@ if (@hour_epochs_sorted_rel == 0) {
 
 sub _latest_value_before_or_at_rel {
   my ($epoch) = @_;
-  return (undef, undef) unless defined $epoch;
+  return (undef, undef, undef) unless defined $epoch;
   
   my $k = int($epoch/3600)*3600;
   if (exists $hour_epoch_map_rel{$k}) {
     my $h = $hour_epoch_map_rel{$k};
     my $v = defined $h->{avg_total_chf} ? 0 + $h->{avg_total_chf} : 0;
-    return ($v, $h->{hour_start});
+    return ($v, $h->{hour_start}, 0 + ($h->{avg_feed_in_chf_per_kwh} // 0));
   }
   
   return (0 + ($hour_epoch_map_rel{$hour_epochs_sorted_rel[-1]}{avg_total_chf} // 0),
-          $hour_epoch_map_rel{$hour_epochs_sorted_rel[-1]}{hour_start})
+          $hour_epoch_map_rel{$hour_epochs_sorted_rel[-1]}{hour_start},
+          0 + ($hour_epoch_map_rel{$hour_epochs_sorted_rel[-1]}{avg_feed_in_chf_per_kwh} // 0))
     if @hour_epochs_sorted_rel && $epoch >= $hour_epochs_sorted_rel[-1];
   
   for (my $i = $#hour_epochs_sorted_rel; $i >= 0; $i--) {
@@ -631,10 +656,10 @@ sub _latest_value_before_or_at_rel {
     if ($e <= $epoch) {
       my $h = $hour_epoch_map_rel{$e};
       my $v = defined $h->{avg_total_chf} ? 0 + $h->{avg_total_chf} : 0;
-      return ($v, $h->{hour_start});
+      return ($v, $h->{hour_start}, 0 + ($h->{avg_feed_in_chf_per_kwh} // 0));
     }
   }
-  return (undef, undef);
+  return (undef, undef, undef);
 }
 
 # ----------------------------
@@ -665,13 +690,15 @@ for my $off (0 .. $max_off) {
   my $target_epoch = _iso_to_epoch($hs_iso_local);
   my $k = defined $target_epoch ? int($target_epoch/3600)*3600 : undef;
 
-  my ($val, $val_hour_start) = _latest_value_before_or_at_rel($target_epoch);
+  my ($val, $val_hour_start, $feed_val) = _latest_value_before_or_at_rel($target_epoch);
   $val //= 0;
+  $feed_val //= 0;
 
   push @relative, {
     offset        => $off,
     hour_start    => $hs_iso_local,   # local hour with offset
     avg_total_chf => $val,
+    avg_feed_in_chf_per_kwh => $feed_val,
   };
 }
 
@@ -799,6 +826,7 @@ if ($cfg->{influx_enabled}) {
       total_chf => ($it->{total_chf} // 0) + 0,
       chf_per_kwh_sum => ($it->{chf_per_kwh_sum} // 0) + 0,
       chf_m_per_hour => ($it->{chf_m_per_hour} // 0) + 0,
+      feed_in_chf_per_kwh => ($it->{feed_in_chf_per_kwh} // 0) + 0,
       month_hours_used => ($it->{month_hours_used} // 0) + 0,
     );
     push @influx_lines, _line('ekz_tariff_intervals', \%tags, \%fields, $t);
@@ -812,6 +840,7 @@ if ($cfg->{influx_enabled}) {
       avg_total_chf => ($h->{avg_total_chf} // 0) + 0,
       avg_chf_per_kwh_sum => ($h->{avg_chf_per_kwh_sum} // 0) + 0,
       avg_chf_m_per_hour => ($h->{avg_chf_m_per_hour} // 0) + 0,
+      avg_feed_in_chf_per_kwh => ($h->{avg_feed_in_chf_per_kwh} // 0) + 0,
       intervals_count => ($h->{intervals_count} // 0) + 0,
     );
     push @influx_lines, _line('ekz_tariff_hourly', \%tags, \%fields, $t);
