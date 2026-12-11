@@ -512,7 +512,11 @@ my $ok = eval {
         );
         1;
       };
-      if ($ok_pub && defined $pub_payload && ref($pub_payload) eq 'HASH') {
+      # Only use the fallback if it actually returned intervals (e.g. the retired
+      # 'integrated_400D' returns an empty list for 2027 and would wipe the data).
+      my $pub_rows = (defined $pub_payload && ref($pub_payload) eq 'HASH')
+        ? ($pub_payload->{prices} // $pub_payload->{rows} // []) : [];
+      if ($ok_pub && ref($pub_rows) eq 'ARRAY' && @$pub_rows) {
         # Apply fixed regional fee to integrated for fallback result
         my $fee_kwh = ($cfg->{fallback_regional_fee_kwh} // $REGIONAL_FEE_FALLBACK_KWH) + 0;
         my $zero_reg = !! ($cfg->{fallback_zero_regional_when_applied} // JSON::PP::true);
@@ -529,7 +533,7 @@ my $ok = eval {
           zero_regional => ($zero_reg ? JSON::PP::true : JSON::PP::false),
         });
       } else {
-        LOGERR("Public fallback tariffs failed; keeping customerTariffs payload.  Error: " . ($@ // 'unknown'));
+        LOGERR("Public fallback tariffs failed or returned no intervals; keeping customerTariffs payload.  Error: " . ($@ || "empty response"));
         log_event($cfg, $rid, 'fallback_failed', { error => ($@ // 'unknown') });
       }
     } else {
