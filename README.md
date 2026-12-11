@@ -212,6 +212,12 @@ tariff files and publishes it separately; it is never added to the purchase pric
 - InfluxDB: fields `feed_in_chf_per_kwh` / `avg_feed_in_chf_per_kwh`
 
 The value is `0` when EKZ returns no `feed_in` component (no dynamic feed-in tariff, or before 2027).
+
+In the web UI the feed-in price is drawn as a blue line over the purchase-price bars (can be hidden with the
+legend checkbox), the tooltip shows purchase, feed-in and their difference, and the “Next 24 hours” table gets
+a feed-in column. All of this only appears for days on which EKZ returned feed-in prices; otherwise a short
+note under the chart explains why there is none. `compute_costs.cgi` reports this via `feed_in_available`
+and `feed_in_days`.
 In production this tariff is only available through the linked customer tariffs, not the public fallback.
 
 ### Fallback tariff name and the 2027 location clusters
