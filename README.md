@@ -149,7 +149,7 @@ Key fields in the JSON:
 - `api_base` (EKZ tariffs API)
 - `ems_instance_id` (identifier used for customer tariffs)
 - `scope`, `response_mode`, `timezone`
-- `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password`
+- `mqtt_enabled`, `mqtt_use_loxberry` (default on), `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password`
 - `mqtt_topic_raw`, `mqtt_topic_summary`
 - `tariff_cluster` / `fallback_tariff_name` (public fallback tariff; see “Tariff cluster”)
 - `retries` (HTTP/API retry attempts)
@@ -157,6 +157,16 @@ Key fields in the JSON:
 - `fetch_schedule` (see Scheduling below)
 
 Saving settings will write to the JSON file and update the cron wrapper.
+
+### Settings survive plugin updates
+
+When the plugin is updated through LoxBerry's plugin management, `preupgrade.sh` copies everything in
+`/opt/loxberry/data/plugins/ekz_plugin/` (settings incl. client secret, InfluxDB token and MQTT password,
+the EKZ sign-in in `tokens.json`, stored prices) to a temporary folder, and `postupgrade.sh` restores it
+and rewrites the cron wrapper. You don't need to re-enter anything or sign in again.
+
+If the backup fails, the update is cancelled rather than losing your settings. **Uninstalling** the
+plugin still deletes all its data.
 
 ---
 
@@ -178,6 +188,10 @@ Tokens are stored with mode `0640`. If you enable `offline_access`, refresh toke
 
 - Manual fetch: click “Fetch now (rolling 24h)” on the UI.
 - MQTT:
+  - By default the plugin uses the broker, user and password of LoxBerry's **MQTT Gateway**
+    (“Use the LoxBerry MQTT broker settings” in Settings), so you don't enter the MQTT password in the plugin.
+    Untick it to use the plugin's own host/port/user/password fields. If LoxBerry's MQTT settings can't be
+    read, the plugin's own fields are used and Settings says so.
   - The plugin tries `Net::MQTT::Simple`. If the library refuses insecure password login (common on port 1883), it falls back to `mosquitto_pub`.
   - Install `mosquitto-clients` for the fallback.
 - Topics:

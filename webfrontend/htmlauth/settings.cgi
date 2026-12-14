@@ -60,6 +60,7 @@ for my $k (qw/
   $esc{$k} = h($cfg->{$k}//'');
 }
 my $checked_mqtt_enabled      = $cfg->{mqtt_enabled} ? 'checked' : '';
+my $checked_mqtt_use_loxberry = mqtt_use_loxberry($cfg) ? 'checked' : '';
 my $checked_publish_relative  = $cfg->{publish_relative_hourly} ? 'checked' : '';
 my $checked_influx_enabled    = $cfg->{influx_enabled} ? 'checked' : '';
 
@@ -104,6 +105,7 @@ if ($q->request_method eq 'POST') {
 
   # Boolean checkboxes
   $cfg->{mqtt_enabled} = $q->param('mqtt_enabled') ? JSON::PP::true : JSON::PP::false;
+  $cfg->{mqtt_use_loxberry} = $q->param('mqtt_use_loxberry') ? JSON::PP::true : JSON::PP::false;
   $cfg->{publish_relative_hourly} = $q->param('publish_relative_hourly') ? JSON::PP::true : JSON::PP::false;
   $cfg->{influx_enabled} = $q->param('influx_enabled') ? JSON::PP::true : JSON::PP::false;
 
@@ -140,6 +142,7 @@ if ($q->request_method eq 'POST') {
   # Refresh escaped values and helpers after save so the form shows new values
   for my $k (keys %esc) { $esc{$k} = h($cfg->{$k}//''); }
   $checked_mqtt_enabled     = $cfg->{mqtt_enabled} ? 'checked' : '';
+  $checked_mqtt_use_loxberry = mqtt_use_loxberry($cfg) ? 'checked' : '';
   $checked_publish_relative = $cfg->{publish_relative_hourly} ? 'checked' : '';
   $checked_influx_enabled   = $cfg->{influx_enabled} ? 'checked' : '';
   $fs = $cfg->{fetch_schedule} // '';
@@ -151,6 +154,9 @@ if ($q->request_method eq 'POST') {
   $sel_influx_v2 = ($iv eq '2') ? 'selected' : '';
   $sel_influx_v1 = ($iv eq '1') ? 'selected' : '';
 }
+
+# Which MQTT broker is used (built after a possible save)
+my $mqtt_status = build_mqtt_status($cfg);
 
 # EKZ tariff cluster section (built after a possible save so it shows the new values)
 my $cluster_section = build_cluster_section($cfg);
@@ -217,6 +223,10 @@ $cluster_section
         <fieldset>
           <legend>MQTT</legend>
           <label><input type="checkbox" name="mqtt_enabled" $checked_mqtt_enabled> Enable MQTT</label>
+          <label><input type="checkbox" name="mqtt_use_loxberry" $checked_mqtt_use_loxberry> Use the LoxBerry MQTT broker settings (recommended)</label>
+          <div class="hint small">$mqtt_status</div>
+          <div class="hint small">Host, port, user and password below are only used when this option is off,
+            or when LoxBerry provides no MQTT settings.</div>
           <label>Broker host</label>
           <input name="mqtt_host" type="text" value="$esc{mqtt_host}">
           <label>Broker port</label>
@@ -325,160 +335,6 @@ $cluster_section
 </html>
 HTML_HEAD
 
-# ----------------------------
-# Cron updater (updated to accept either $schedule or $cfg hashref and manage compute wrapper)
-# ----------------------------
-sub update_cron_schedule {
-  my ($cfg_or_schedule) = @_;
-
-  # Determine $schedule and whether relative hourly publish is enabled
-  my $schedule;
-  my $publish_relative = 0;
-  if (ref($cfg_or_schedule) eq 'HASH') {
-    $schedule = $cfg_or_schedule->{fetch_schedule} // '';
-    $publish_relative = $cfg_or_schedule->{publish_relative_hourly} ? 1 : 0;
-  } else {
-    $schedule = $cfg_or_schedule // '';
-    $publish_relative = 0;
-  }
-
-  my $cron_file;
-  my $cron_content;
-
-  # Run CGI directly with Perl to avoid any web auth/session
-  # Runs in the background: shortly after 19:00 the fetch waits for EKZ to
-  # publish (grace period) and must not block the other hourly cron jobs.
-  my $run_cmd     = "/usr/bin/env perl \"$lbphtmlauthdir/run_rolling_fetch.cgi\" >/dev/null 2>&1 &";
-  my $compute_cmd = "/usr/bin/env perl \"$lbphtmlauthdir/compute_costs.cgi\" >/dev/null 2>&1";
-
-  # Paths for wrappers
-  my $fetch_wrapper_name   = $lbpplugindir;
-  my $compute_wrapper_name = "${lbpplugindir}-compute";
-
-  # Decide fetch wrapper content based on schedule
-  if ($schedule && $schedule eq '1') {
-    # Once per day at 19:00 (the fetch waits out the grace period itself)
-    $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
-    $cron_content = <<"BASH";
-#!/bin/bash
-HOUR=\$(date +\\%H)
-if [[ "\$HOUR" == "19" ]]; then
-  $run_cmd
-fi
-BASH
-  }
-  elsif ($schedule && $schedule eq '2') {
-    # Twice per day at 07:00 and 19:00
-    $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
-    $cron_content = <<"BASH";
-#!/bin/bash
-HOUR=\$(date +\\%H)
-if [[ "\$HOUR" == "07" || "\$HOUR" == "19" ]]; then
-  $run_cmd
-fi
-BASH
-  }
-  elsif ($schedule && $schedule eq '12') {
-    # Every 2 hours on even hours: 00, 02, 04, ...
-    $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
-    $cron_content = <<"BASH";
-#!/bin/bash
-HOUR=\$(date +\\%H)
-if (( 10#\$HOUR % 2 == 0 )); then
-  $run_cmd
-fi
-BASH
-  }
-  elsif ($schedule && $schedule eq '24') {
-    # Every hour
-    $cron_file = "$lbhomedir/system/cron/cron.hourly/$fetch_wrapper_name";
-    $cron_content = <<"BASH";
-#!/bin/bash
-$run_cmd
-BASH
-  }
-  else {
-    # Disabled/invalid schedule: remove fetch wrapper and compute wrapper
-    my @cron_dirs = ("$lbhomedir/system/cron/cron.01min",
-                     "$lbhomedir/system/cron/cron.03min",
-                     "$lbhomedir/system/cron/cron.05min",
-                     "$lbhomedir/system/cron/cron.10min",
-                     "$lbhomedir/system/cron/cron.15min",
-                     "$lbhomedir/system/cron/cron.30min",
-                     "$lbhomedir/system/cron/cron.hourly",
-                     "$lbhomedir/system/cron/cron.daily");
-    foreach my $dir (@cron_dirs) {
-      unlink "$dir/$fetch_wrapper_name"   if -e "$dir/$fetch_wrapper_name";
-      unlink "$dir/$compute_wrapper_name" if -e "$dir/$compute_wrapper_name";
-    }
-    return 0;
-  }
-
-  # Write or update fetch wrapper
-  eval {
-    open my $fh, '>', $cron_file or die "Cannot write $cron_file: $!";
-    print $fh $cron_content;
-    close $fh;
-    chmod 0755, $cron_file;
-    1;
-  } or do {
-    return 0;
-  };
-
-  # We'll place the compute wrapper into cron.01min so we can run it once per hour at minute :59.
-  my $compute_wrapper_path = "$lbhomedir/system/cron/cron.01min/$compute_wrapper_name";
-  if ($publish_relative) {
-    # The wrapper runs every minute (cron.01min). It checks the current minute and only runs
-    # compute_costs.cgi when minute == 59 so the relative payload represents the price "now" at :59.
-    my $compute_content = <<"BASH";
-#!/bin/bash
-# Run compute_costs.cgi only at minute 59 past the hour
-MIN=\$(date +\\%M)
-if [ "\$MIN" = "59" ]; then
-  $compute_cmd
-fi
-BASH
-    eval {
-      open my $cfh, '>', $compute_wrapper_path or die "Cannot write $compute_wrapper_path: $!";
-      print $cfh $compute_content;
-      close $cfh;
-      chmod 0755, $compute_wrapper_path;
-      1;
-    } or do {
-      # Unable to write compute wrapper; log and continue (we already created fetch wrapper)
-      return 0;
-    };
-  } else {
-    # Remove compute wrapper from all known cron dirs
-    my @cron_dirs_all = ("$lbhomedir/system/cron/cron.01min",
-                         "$lbhomedir/system/cron/cron.03min",
-                         "$lbhomedir/system/cron/cron.05min",
-                         "$lbhomedir/system/cron/cron.10min",
-                         "$lbhomedir/system/cron/cron.15min",
-                         "$lbhomedir/system/cron/cron.30min",
-                         "$lbhomedir/system/cron/cron.hourly",
-                         "$lbhomedir/system/cron/cron.daily");
-    foreach my $dir (@cron_dirs_all) {
-      unlink "$dir/$compute_wrapper_name" if -e "$dir/$compute_wrapper_name";
-    }
-  }
-
-  # Clean up old fetch wrapper locations (keep only the new one)
-  my @all_dirs = ("$lbhomedir/system/cron/cron.01min",
-                  "$lbhomedir/system/cron/cron.03min",
-                  "$lbhomedir/system/cron/cron.05min",
-                  "$lbhomedir/system/cron/cron.10min",
-                  "$lbhomedir/system/cron/cron.15min",
-                  "$lbhomedir/system/cron/cron.30min",
-                  "$lbhomedir/system/cron/cron.hourly",
-                  "$lbhomedir/system/cron/cron.daily");
-  foreach my $dir (@all_dirs) {
-    next if $cron_file =~ /\Q$dir\E/;
-    unlink "$dir/$fetch_wrapper_name" if -e "$dir/$fetch_wrapper_name";
-  }
-
-  return 1;
-}
 
 # --------------------------
 # EKZ tariff cluster section
@@ -536,4 +392,22 @@ $options
           <input name="fallback_tariff_name" id="fallback_tariff_name" type="text" value="$esc_name">
         </fieldset>
 HTML
+}
+
+# --------------------------
+# MQTT broker status line
+# --------------------------
+sub build_mqtt_status {
+  my ($c) = @_;
+  my $lb = loxberry_mqtt_details();
+  if (mqtt_use_loxberry($c)) {
+    return $lb
+      ? 'Using LoxBerry MQTT Gateway: <b>' . h("$lb->{host}:$lb->{port}") . '</b>'
+        . ($lb->{user} ne '' ? ', user <b>' . h($lb->{user}) . '</b>' : ', no user')
+        . ' (password taken from LoxBerry).'
+      : '<span style="color:#b00">LoxBerry MQTT settings not found (MQTT Gateway configured?). '
+        . 'Using the fields below.</span>';
+  }
+  return 'Using the fields below.'
+    . ($lb ? ' LoxBerry MQTT Gateway available: ' . h("$lb->{host}:$lb->{port}") . '.' : '');
 }
