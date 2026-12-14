@@ -641,13 +641,15 @@ my $ok = eval {
 
   # Trigger compute publishes
   my $compute = File::Spec->catfile($FindBin::Bin, 'compute_costs.cgi');
-  # compute_costs.cgi prints its own CGI header and JSON report. Discard that
-  # output so it does not end up inside this script's JSON response.
+  # compute_costs.cgi prints its own CGI header and JSON report. Capture that
+  # output (so it does not end up inside this script's JSON response) and read
+  # the InfluxDB result from it.
   my $compute_rc;
+  my $compute_out = File::Spec->catfile($lbpdatadir, "compute_out_$$.txt");
   {
     local $| = 1;  # flush what we already printed (our header) first
     open(my $saved_out, '>&', \*STDOUT) or die "Cannot dup STDOUT: $!";
-    open(STDOUT, '>', '/dev/null') or die "Cannot redirect STDOUT: $!";
+    open(STDOUT, '>', $compute_out) or open(STDOUT, '>', '/dev/null') or die "Cannot redirect STDOUT: $!";
     # Run without the browser's query string so ?force=1 etc. are not passed on
     local $ENV{QUERY_STRING} = '';
     local $ENV{REQUEST_METHOD} = 'GET';
@@ -655,8 +657,27 @@ my $ok = eval {
     open(STDOUT, '>&', $saved_out) or die "Cannot restore STDOUT: $!";
   }
   my $compute_ok = ($compute_rc == 0);
-  log_event($cfg, $rid, 'compute', { ok => ($compute_ok ? JSON::PP::true : JSON::PP::false), rc => ($compute_rc >> 8) });
+  my $compute_report = {};
+  if (open my $cfh, '<', $compute_out) {
+    local $/ = undef;
+    my $raw = <$cfh> // '';
+    close $cfh;
+    $raw =~ s/\A.*?\r?\n\r?\n//s;   # strip the CGI header
+    $compute_report = eval { decode_json($raw) } || {};
+  }
+  unlink $compute_out;
+  my $influx_enabled = $cfg->{influx_enabled} ? 1 : 0;
+  my $influx_written = $influx_enabled && $compute_report->{influx_written} ? 1 : 0;
+  my $influx_error   = $compute_report->{influx_error} // '';
+  $influx_error = 'no result from compute_costs.cgi' if $influx_enabled && !$influx_written && $influx_error eq '';
+  log_event($cfg, $rid, 'compute', {
+    ok => ($compute_ok ? JSON::PP::true : JSON::PP::false), rc => ($compute_rc >> 8),
+    influx_enabled => ($influx_enabled ? JSON::PP::true : JSON::PP::false),
+    influx_written => ($influx_written ? JSON::PP::true : JSON::PP::false),
+    ($influx_error ne '' ? (influx_error => $influx_error) : ()),
+  });
   LOGINF("compute_costs.cgi invoked to publish intervals/hourly.");
+  LOGERR("InfluxDB write failed: $influx_error") if $influx_enabled && !$influx_written;
 
   # Response
   my $prices = $norm->{prices} // [];
@@ -669,6 +690,9 @@ my $ok = eval {
     rows                  => $prices,
     interval_count        => scalar(@$prices),
     request_id            => $rid,
+    influx_enabled        => ($influx_enabled ? JSON::PP::true : JSON::PP::false),
+    influx_written        => ($influx_written ? JSON::PP::true : JSON::PP::false),
+    influx_error          => $influx_error,
   };
   print JSON::PP->new->pretty(1)->encode($out);
   log_event($cfg, $rid, 'done', { intervals => scalar(@$prices), final_source => $norm->{source} });
