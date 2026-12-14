@@ -60,4 +60,21 @@ echo "<INFO> Plugin Data folder is: $PDATA"
 echo "<INFO> Plugin Log folder (on RAMDISK!) is: $PLOG"
 echo "<INFO> Plugin CONFIG folder is: $PCONFIG"
 
+# -------- Back up settings and data before LoxBerry replaces the plugin folders --------
+# The data folder holds ekz_config.json (all settings incl. client secret, InfluxDB
+# token, MQTT password), tokens.json (EKZ sign-in) and the stored tariffs.
+# postupgrade.sh restores it.
+BACKUP="/tmp/${PTEMPDIR:-ekz_plugin}_upgrade"
+mkdir -p "$BACKUP/data"
+if [ -d "$PDATA" ] && [ -n "$(ls -A "$PDATA" 2>/dev/null)" ]; then
+  if cp -a "$PDATA/." "$BACKUP/data/"; then
+    echo "<OK> Backed up plugin data ($PDATA) to $BACKUP/data"
+  else
+    echo "<ERROR> Backup of $PDATA failed - upgrade cancelled so your settings are not lost."
+    exit 2
+  fi
+else
+  echo "<INFO> No plugin data to back up in $PDATA"
+fi
+
 exit 0
