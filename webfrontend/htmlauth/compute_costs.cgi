@@ -10,6 +10,7 @@ use Time::Local qw(timegm timelocal);
 use POSIX qw(strftime);
 use FindBin;
 use LoxBerry::System;
+use LoxBerry::Log;
 use LWP::UserAgent;
 require "$FindBin::Bin/common.pl";
 
@@ -18,7 +19,21 @@ our (
   $HOUR_ROUNDING_THRESHOLD_MIN,
 );
 
-our ($lbpdatadir, $lbpurl, $lbptemplatedir);
+our ($lbpdatadir, $lbpurl, $lbptemplatedir, $lbplogdir);
+
+# Log to the same file as the fetch, so InfluxDB/MQTT problems are visible
+# (without a log object LOGERR/LOGINF calls went nowhere).
+my $log = eval {
+  LoxBerry::Log->new(
+    name      => 'compute',
+    filename  => "$lbplogdir/fetch.log",
+    append    => 1,
+    loglevel  => 6,
+    addtime   => 1,
+    stderr    => 0,
+    nosession => 1,
+  );
+};
 
 my $q = CGI->new;
 print $q->header('application/json; charset=utf-8');
@@ -770,6 +785,8 @@ sub _line {
   return join(',', $m, (scalar(@tags) ? join(',', @tags) :())) . ' ' . join(',', @fields) . ' ' . int($epoch_s) . '000000000';
 }
 
+my $influx_error = '';
+
 sub influx_write_lines {
   my ($cfg, $lines_ref, $precision) = @_;
   return 1 unless $cfg->{influx_enabled};
@@ -786,7 +803,8 @@ sub influx_write_lines {
     my $bucket = $cfg->{influx_bucket} // '';
     my $token = $cfg->{influx_token} // '';
     unless ($base && $org && $bucket && $token) {
-      eval { LOGERR("Influx v2 missing config: url/org/bucket/token required"); 1; };
+      $influx_error = 'InfluxDB v2 settings incomplete: URL, organization, bucket and token are required';
+      eval { LOGERR($influx_error); 1; };
       return 0;
     }
     $url = "$base/api/v2/write?org=$org&bucket=$bucket&precision=" . ($precision // 'ns');
@@ -794,7 +812,8 @@ sub influx_write_lines {
   } else {
     my $db = $cfg->{influx_db} // '';
     unless ($base && $db) {
-      eval { LOGERR("Influx v1 missing config: url/db required"); 1; };
+      $influx_error = 'InfluxDB v1 settings incomplete: URL and database are required';
+      eval { LOGERR($influx_error); 1; };
       return 0;
     }
     my $u = $cfg->{influx_user} // '';
@@ -806,11 +825,18 @@ sub influx_write_lines {
   my $body = join("\n", @{$lines_ref // []});
   my $res = $ua->post($url, %headers, Content => $body);
   if ($res->is_success) {
+    eval { LOGINF("InfluxDB: wrote " . scalar(@{$lines_ref // []}) . " points to " . ($version eq '2' ? "bucket '$cfg->{influx_bucket}'" : "db '$cfg->{influx_db}'")); 1; };
     return 1;
-  } else {
-    eval { LOGERR("Influx write failed: HTTP ".$res->code." - ".$res->decoded_content); 1; };
-    return 0;
   }
+  # Short, token-free description (the URL is not included: v1 carries the password in it)
+  my $detail = eval { $res->decoded_content } // '';
+  $detail =~ s/\s+/ /g;
+  $detail = substr($detail, 0, 200);
+  $influx_error = "HTTP " . $res->code . ($detail ne '' ? " - $detail" : '');
+  $influx_error .= ' (check the token and that it may write to this org/bucket)' if $res->code == 401 || $res->code == 403;
+  $influx_error .= ' (check org and bucket names)' if $res->code == 404;
+  eval { LOGERR("InfluxDB write failed: $influx_error"); 1; };
+  return 0;
 }
 
 my $influx_ok = 1;
@@ -878,6 +904,8 @@ my $out = {
     publish_relative_ok      => $pub_relative_ok ? JSON::PP::true : JSON::PP::false,
   },
   influx_written          => ($influx_ok ? JSON::PP::true : JSON::PP::false),
+  influx_enabled          => ($cfg->{influx_enabled} ? JSON::PP::true : JSON::PP::false),
+  influx_error            => $influx_error,
 };
 
 print JSON::PP->new->pretty(1)->encode($out);

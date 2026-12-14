@@ -98,6 +98,7 @@ if ($q->request_method eq 'POST') {
   # Update regular fields
   for my $f (@fields) {
     my $v = $q->param($f);
+    if (defined $v) { $v =~ s/^\s+|\s+$//g; }
     $cfg->{$f} = defined $v ? $v : $cfg->{$f};
   }
 
@@ -118,6 +119,7 @@ if ($q->request_method eq 'POST') {
   # Influx sensitive fields
   if (defined $q->param('influx_token')) {
     my $tok = $q->param('influx_token');
+    $tok =~ s/^\s+|\s+$//g if defined $tok;   # pasted tokens often carry a trailing space/newline
     $cfg->{influx_token} = $tok if defined $tok && $tok ne '';
   }
   if (defined $q->param('influx_password')) {

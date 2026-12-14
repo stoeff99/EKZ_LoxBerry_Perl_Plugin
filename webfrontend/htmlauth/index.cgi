@@ -532,8 +532,12 @@ print <<'JAVASCRIPT';
     const at = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
     if (n === 0) {
       setStatus(`EKZ returned no prices for ${day || 'the requested day'}. Chart shows the last stored data.`, 'warn');
+    } else if (res.influx_enabled && res.influx_written === false) {
+      setStatus(`Downloaded ${n} prices for ${day} at ${at}, chart updated — but writing to InfluxDB failed: `
+        + `${res.influx_error || 'unknown error'}. Check the InfluxDB settings.`, 'warn');
     } else {
-      setStatus(`✓ Downloaded ${n} prices for ${day} from ${src} at ${at}. Chart updated.`, 'ok');
+      setStatus(`✓ Downloaded ${n} prices for ${day} from ${src} at ${at}. Chart updated`
+        + (res.influx_written ? ', InfluxDB updated.' : '.'), 'ok');
     }
   }
 
