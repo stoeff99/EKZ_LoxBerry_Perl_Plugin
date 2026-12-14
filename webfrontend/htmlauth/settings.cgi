@@ -25,6 +25,7 @@ my $SAFE_BASEURL = CGI::escapeHTML($BASEURL);
 
 # Load shared helpers from common.pl (provides load_cfg())
 require "$FindBin::Bin/common.pl";
+our %TARIFF_CLUSTERS;   # from common.pl
 
 my $q = CGI->new;
 print $q->header('text/html; charset=utf-8');
@@ -57,14 +58,6 @@ for my $k (qw/
   influx_url influx_version influx_org influx_bucket influx_db influx_user
 /) {
   $esc{$k} = h($cfg->{$k}//'');
-}
-# Warn while the fallback still uses the tariff EKZ retires on 31.12.2026
-my $fallback_tariff_warning = '';
-if (($cfg->{fallback_tariff_name} // 'integrated_400D') eq 'integrated_400D') {
-  $fallback_tariff_warning = '<div class="hint small" style="color:#b00">'
-    . '<b>integrated_400D</b> is discontinued from 01.01.2027. Choose your location cluster '
-    . '(integrated_400D1&ndash;4, shown in the myEKZ portal) or integrated_400D_E for EKZ Einsiedeln.'
-    . '</div>';
 }
 my $checked_mqtt_enabled      = $cfg->{mqtt_enabled} ? 'checked' : '';
 my $checked_publish_relative  = $cfg->{publish_relative_hourly} ? 'checked' : '';
@@ -100,6 +93,13 @@ if ($q->request_method eq 'POST') {
     my $v = $q->param($f);
     if (defined $v) { $v =~ s/^\s+|\s+$//g; }
     $cfg->{$f} = defined $v ? $v : $cfg->{$f};
+  }
+
+  # EKZ tariff cluster (2027 location-differentiated dynamic tariff)
+  if (defined $q->param('tariff_cluster')) {
+    my $c = $q->param('tariff_cluster') // '';
+    $c =~ s/^\s+|\s+$//g;
+    $cfg->{tariff_cluster} = (exists $TARIFF_CLUSTERS{$c}) ? $c : '';
   }
 
   # Boolean checkboxes
@@ -151,6 +151,9 @@ if ($q->request_method eq 'POST') {
   $sel_influx_v2 = ($iv eq '2') ? 'selected' : '';
   $sel_influx_v1 = ($iv eq '1') ? 'selected' : '';
 }
+
+# EKZ tariff cluster section (built after a possible save so it shows the new values)
+my $cluster_section = build_cluster_section($cfg);
 
 # Render page using shared styles (same look as index.cgi)
 print <<"HTML_HEAD";
@@ -209,6 +212,8 @@ print <<"HTML_HEAD";
           <input name="timezone" type="text" value="$esc{timezone}">
         </fieldset>
 
+$cluster_section
+
         <fieldset>
           <legend>MQTT</legend>
           <label><input type="checkbox" name="mqtt_enabled" $checked_mqtt_enabled> Enable MQTT</label>
@@ -230,18 +235,6 @@ print <<"HTML_HEAD";
           <input name="mqtt_topic_intervals" type="text" size="50" value="$esc{mqtt_topic_intervals}">
           <label>Hourly averages topic (computed hourly means)</label>
           <input name="mqtt_topic_hourly" type="text" size="50" value="$esc{mqtt_topic_hourly}">
-          <label>Fallback tariff name</label>
-          <input name="fallback_tariff_name" type="text" list="fallback_tariff_names" value="$esc{fallback_tariff_name}">
-          <datalist id="fallback_tariff_names">
-            <option value="integrated_400D1">EKZ cluster 1 (from 2027)</option>
-            <option value="integrated_400D2">EKZ cluster 2 (from 2027)</option>
-            <option value="integrated_400D3">EKZ cluster 3 (from 2027)</option>
-            <option value="integrated_400D4">EKZ cluster 4 (from 2027)</option>
-            <option value="integrated_400D_E">EKZ Einsiedeln</option>
-            <option value="integrated_400D">EKZ (until 31.12.2026)</option>
-          </datalist>
-          <div class="hint small">Only used when the linked customer tariffs (/customerTariffs) are unavailable.</div>
-          $fallback_tariff_warning
         </fieldset>
 
         <fieldset>
@@ -485,4 +478,62 @@ BASH
   }
 
   return 1;
+}
+
+# --------------------------
+# EKZ tariff cluster section
+# --------------------------
+sub build_cluster_section {
+  my ($c) = @_;
+  our %TARIFF_CLUSTERS;
+  my $cur  = $c->{tariff_cluster} // '';
+  my $name = $c->{fallback_tariff_name} // '';
+  # No cluster stored yet but the old free-text field names one: preselect it
+  if ($cur eq '') {
+    my %by_name = reverse %TARIFF_CLUSTERS;
+    $cur = $by_name{$name} // '';
+  }
+  my @opts = (
+    [''  => 'Not set (use the custom tariff name below)'],
+    ['1' => 'Cluster 1 (integrated_400D1)'],
+    ['2' => 'Cluster 2 (integrated_400D2)'],
+    ['3' => 'Cluster 3 (integrated_400D3)'],
+    ['4' => 'Cluster 4 (integrated_400D4)'],
+    ['E' => 'EKZ Einsiedeln (integrated_400D_E)'],
+  );
+  my $options = join "\n", map {
+    my ($v, $l) = @$_;
+    sprintf('            <option value="%s"%s>%s</option>', h($v), ($v eq $cur ? ' selected' : ''), h($l));
+  } @opts;
+
+  my $status;
+  if ($cur eq 'E') {
+    $status = 'Using <b>integrated_400D_E</b> (EKZ Einsiedeln, unchanged in 2027).';
+  } elsif ($cur ne '') {
+    $status = "Until 31.12.2026: <b>integrated_400D</b>. From 01.01.2027 automatically: <b>"
+            . h($TARIFF_CLUSTERS{$cur}) . "</b>.";
+  } elsif (($name eq '' ? 'integrated_400D' : $name) eq 'integrated_400D') {
+    $status = '<span style="color:#b00"><b>No cluster selected.</b> The tariff <b>integrated_400D</b> '
+            . 'ends on 31.12.2026 &ndash; please select your cluster.</span>';
+  } else {
+    $status = 'Using the custom tariff name <b>' . h($name) . '</b>.';
+  }
+
+  my $esc_name = h($name);
+  return <<"HTML";
+        <fieldset>
+          <legend>EKZ tariff cluster (dynamic tariff 2027)</legend>
+          <label for="tariff_cluster">Tariff cluster</label>
+          <select name="tariff_cluster" id="tariff_cluster">
+$options
+          </select>
+          <div class="hint small">$status</div>
+          <div class="hint small">From 01.01.2027 EKZ's dynamic grid tariff differs by location. Your cluster is shown
+            in the myEKZ portal under <b>Tarif</b> &rarr; dynamic tariff &rarr; <b>&laquo;Tarifgebiet 2027&raquo;</b>.
+            It is used when the plugin reads the public tariffs (/tariffs), i.e. when the tariffs of your
+            linked EKZ account are not available. With a working myEKZ link EKZ selects the cluster automatically.</div>
+          <label for="fallback_tariff_name">Custom tariff name <span class="small">(advanced, only used when no cluster is selected)</span></label>
+          <input name="fallback_tariff_name" id="fallback_tariff_name" type="text" value="$esc_name">
+        </fieldset>
+HTML
 }

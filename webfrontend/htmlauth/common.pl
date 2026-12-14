@@ -531,14 +531,33 @@ sub legacy_tariff_name_expired {
   return (defined $year && $year >= 2027) ? 1 : 0;
 }
 
+# Valid values of the 'tariff_cluster' setting (Settings -> EKZ tariff cluster)
+our %TARIFF_CLUSTERS = (
+  '1' => 'integrated_400D1',
+  '2' => 'integrated_400D2',
+  '3' => 'integrated_400D3',
+  '4' => 'integrated_400D4',
+  'E' => 'integrated_400D_E',   # EKZ Einsiedeln: no change in 2027
+);
+
+# Tariff name for the public /tariffs fallback for the window starting at $start_iso.
+# With a cluster selected: 'integrated_400D' for dates before 2027 (the cluster
+# tariffs only exist from 01.01.2027), the cluster's tariff from 2027 on.
+# Without a cluster: the free-text 'fallback_tariff_name' (old behaviour).
 sub effective_fallback_tariff_name {
   my ($cfg, $start_iso) = @_;
+  my $cluster = $cfg->{tariff_cluster} // '';
+  if ($cluster ne '' && exists $TARIFF_CLUSTERS{$cluster}) {
+    return $TARIFF_CLUSTERS{$cluster} if $cluster eq 'E';
+    my ($year) = ($start_iso // '') =~ /^(\d{4})-/;
+    return (defined $year && $year < 2027) ? 'integrated_400D' : $TARIFF_CLUSTERS{$cluster};
+  }
   my $name = $cfg->{fallback_tariff_name};
   $name = 'integrated_400D' if !defined $name || $name eq '';
   if (legacy_tariff_name_expired($name, $start_iso)) {
     my $msg = "fallback_tariff_name 'integrated_400D' is discontinued from 2027-01-01. "
-            . "Set it to your cluster (integrated_400D1..integrated_400D4, see myEKZ) "
-            . "or integrated_400D_E for EKZ Einsiedeln in the plugin settings.";
+            . "Select your tariff cluster (shown in myEKZ under Tarif -> 'Tarifgebiet 2027') "
+            . "in the plugin settings.";
     eval { LOGWARN($msg); 1; } or warn "$msg\n";
   }
   return $name;
