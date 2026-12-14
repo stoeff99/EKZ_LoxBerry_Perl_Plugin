@@ -151,7 +151,7 @@ Key fields in the JSON:
 - `scope`, `response_mode`, `timezone`
 - `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password`
 - `mqtt_topic_raw`, `mqtt_topic_summary`
-- `fallback_tariff_name` (public fallback tariff; see “Fallback tariff name and the 2027 location clusters”)
+- `tariff_cluster` / `fallback_tariff_name` (public fallback tariff; see “Tariff cluster”)
 - `retries` (HTTP/API retry attempts)
 - `token_store_path` (optional custom path for tokens)
 - `fetch_schedule` (see Scheduling below)
@@ -220,13 +220,17 @@ note under the chart explains why there is none. `compute_costs.cgi` reports thi
 and `feed_in_days`.
 In production this tariff is only available through the linked customer tariffs, not the public fallback.
 
-### Fallback tariff name and the 2027 location clusters
+### Tariff cluster (location-differentiated dynamic tariff from 2027)
 
-`fallback_tariff_name` is only used when the linked customer tariffs are unavailable. EKZ retires
-`integrated_400D` on 31.12.2026. From 2027 set it to the cluster shown for your connection in the myEKZ
-portal: `integrated_400D1`, `integrated_400D2`, `integrated_400D3` or `integrated_400D4`.
-EKZ Einsiedeln customers keep `integrated_400D_E`. The plugin logs a warning and the settings page shows
-a notice while the old name is still set. Linked customer tariffs switch cluster automatically.
+From 01.01.2027 EKZ's dynamic grid tariff differs by location (clusters 1–4). With a working myEKZ link
+EKZ returns the right cluster automatically. When the plugin falls back to the public `/tariffs`
+endpoint, it needs to know your cluster: select it in **Settings → EKZ tariff cluster**. Your cluster is
+shown in the myEKZ portal under *Tarif* → dynamic tariff → *«Tarifgebiet 2027»*.
+
+With a cluster selected (config key `tariff_cluster`: `1`–`4`, or `E` for EKZ Einsiedeln) the plugin uses
+`integrated_400D` for dates until 31.12.2026 and `integrated_400D1`…`integrated_400D4` from 01.01.2027,
+so it can be set now. EKZ Einsiedeln keeps `integrated_400D_E`. Without a cluster, the free-text
+`fallback_tariff_name` is used as before, and the plugin warns while it is still `integrated_400D`.
 
 ---
 
