@@ -66,20 +66,6 @@ sub read_today_and_tomorrow_json {
   return ($today_doc, $tomorrow_doc);
 }
 
-sub get_unit_value {
-  my ($arr, $wanted) = @_;
-  return 0 unless $arr && ref($arr) eq 'ARRAY';
-  for my $e (@$arr) {
-    next unless ref($e) eq 'HASH';
-    my $u = $e->{unit};
-    next unless defined $u;
-    if (lc($u) eq lc($wanted)) {
-      my $v = $e->{value};
-      return 0 + ($v // 0);
-    }
-  }
-  return 0;
-}
 
 sub days_in_month {
   my ($y, $m) = @_;
@@ -103,30 +89,7 @@ sub hour_start_from {
   return sprintf('%04d-%02d-%02dT%02d:00:00%s', $Y,$M,$D,$h,$off);
 }
 
-sub kwh_total_for_block {
-  my ($b) = @_;
-  return 0 unless ref($b) eq 'HASH';
-  my $e_kwh = get_unit_value($b->{electricity}, 'CHF_kWh');
-  my $g_kwh = get_unit_value($b->{grid}, 'CHF_kWh');
-  my $r_kwh = get_unit_value($b->{regional_fees}, 'CHF_kWh');
-  my $metering_kwh = get_unit_value($b->{metering}, 'CHF_kWh');
-  if ($e_kwh || $g_kwh) {
-    return $e_kwh + $g_kwh + $r_kwh + $metering_kwh;
-  } else {
-    my $i_kwh = get_unit_value($b->{integrated}, 'CHF_kWh');
-    return $i_kwh + $r_kwh + $metering_kwh;
-  }
-}
 
-# Feed-in remuneration (CHF/kWh) for this interval. From 2027 EKZ returns a
-# 'feed_in' component via /customerTariffs for plants on the dynamic feed-in
-# tariff (already including HKN remuneration where applicable). It is reported
-# separately and never added to the purchase price. 0 when not present.
-sub feed_in_kwh_for_block {
-  my ($b) = @_;
-  return 0 unless ref($b) eq 'HASH';
-  return get_unit_value($b->{feed_in}, 'CHF_kWh');
-}
 
 sub monthly_M_total_for_block {
   my ($b) = @_;
@@ -145,22 +108,6 @@ sub monthly_M_total_for_block {
   }
 }
 
-sub _iso_to_epoch {
-  my ($iso) = @_;
-  return undef unless defined $iso;
-  if ($iso =~ /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|([+\-])(\d{2}):(\d{2}))?$/) {
-    my ($Y,$M,$D,$h,$m,$s,$z, $sign, $oh, $om) = ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10);
-    $Y += 0; $M += 0; $D += 0; $h += 0; $m += 0; $s += 0;
-    my $utc_epoch = timegm($s, $m, $h, $D, $M-1, $Y-1900);
-    my $offset_secs = 0;
-    if (defined $z && $z ne 'Z' && defined $sign && defined $oh) {
-      $offset_secs = ($oh * 3600) + ($om * 60);
-      $offset_secs *= ($sign eq '+') ? 1 : -1;
-    }
-    return $utc_epoch - $offset_secs;
-  }
-  return undef;
-}
 
 sub ensure_daily_rotation {
   my ($cfg) = @_;
@@ -755,6 +702,11 @@ if (! $nopublish) {
     $pub_hourly_ok = publish_mqtt($cfg, $topic_hourly, $json_hourly, { retain => 1, pre_encoded => 1 }) ? 1 : 0;
   }
   $pub_relative_ok = publish_mqtt($cfg, $topic_relative, $json_relative, { retain => 1, pre_encoded => 1 }) ? 1 : 0;
+
+  # Current 15-minute purchase / feed-in price as plain numbers (also
+  # refreshed every 15 minutes by bin/publish_current.pl).
+  my $cur_status = eval { publish_current_prices($cfg) } // "error: $@";
+  eval { LOGINF("current prices: $cur_status"); 1; };
 }
 
 # --------------------------

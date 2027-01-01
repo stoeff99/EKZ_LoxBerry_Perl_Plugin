@@ -1,0 +1,5 @@
+#!/bin/bash
+# Installed by LoxBerry as ~/system/cron/cron.15min/ekz_plugin and run at
+# :00, :15, :30 and :45 as user "loxberry".
+# Publishes the current 15-minute purchase and feed-in price to MQTT.
+/usr/bin/env perl "${LBPBIN:-/opt/loxberry/bin/plugins}/ekz_plugin/publish_current.pl" >/dev/null 2>&1
