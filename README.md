@@ -215,6 +215,19 @@ monthly fee separately (e.g. fee ÷ days in month per day) to Σ(kWh × price).
 
 The old behaviour can be restored with `"include_fixed_fees_in_total": true` in the config (not recommended).
 
+### Current price topics (every 15 minutes)
+
+Two retained topics carry the price of the **current** 15-minute interval as a plain number in CHF/kWh,
+easy to use directly as a Loxone virtual input (e.g. as a fallback):
+
+- `ekz/ems/tariffs/current/purchase` – purchase price (same value as `chf_per_kwh_sum` in the intervals topic)
+- `ekz/ems/tariffs/current/feed_in` – feed-in price (`0` when EKZ sends none)
+
+They are updated at :00, :15, :30 and :45 by the plugin's `cron.15min` job, which only reads the stored
+prices (no request to EKZ), and after every fetch. If no stored price covers the current interval, nothing
+is published (the last retained value stays) and `fetch.log` gets a warning. Both topic names can be
+changed in Settings.
+
 ### Feed-in tariff (from 2027)
 
 If your plant is paid the dynamic EKZ feed-in tariff, `/customerTariffs` returns an extra `feed_in` component

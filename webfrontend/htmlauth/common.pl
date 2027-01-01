@@ -1066,4 +1066,111 @@ BASH
   return 1;
 }
 
+# ---------------------------------------------------------------------------
+# Tariff helpers shared by compute_costs.cgi and bin/publish_current.pl
+# ---------------------------------------------------------------------------
+use Time::Local qw(timegm);
+
+sub get_unit_value {
+  my ($arr, $wanted) = @_;
+  return 0 unless $arr && ref($arr) eq 'ARRAY';
+  for my $e (@$arr) {
+    next unless ref($e) eq 'HASH';
+    my $u = $e->{unit};
+    next unless defined $u;
+    if (lc($u) eq lc($wanted)) {
+      my $v = $e->{value};
+      return 0 + ($v // 0);
+    }
+  }
+  return 0;
+}
+
+sub kwh_total_for_block {
+  my ($b) = @_;
+  return 0 unless ref($b) eq 'HASH';
+  my $e_kwh = get_unit_value($b->{electricity}, 'CHF_kWh');
+  my $g_kwh = get_unit_value($b->{grid}, 'CHF_kWh');
+  my $r_kwh = get_unit_value($b->{regional_fees}, 'CHF_kWh');
+  my $metering_kwh = get_unit_value($b->{metering}, 'CHF_kWh');
+  if ($e_kwh || $g_kwh) {
+    return $e_kwh + $g_kwh + $r_kwh + $metering_kwh;
+  } else {
+    my $i_kwh = get_unit_value($b->{integrated}, 'CHF_kWh');
+    return $i_kwh + $r_kwh + $metering_kwh;
+  }
+}
+
+# Feed-in remuneration (CHF/kWh) for this interval. From 2027 EKZ returns a
+# 'feed_in' component via /customerTariffs for plants on the dynamic feed-in
+# tariff (already including HKN remuneration where applicable). It is reported
+# separately and never added to the purchase price. 0 when not present.
+sub feed_in_kwh_for_block {
+  my ($b) = @_;
+  return 0 unless ref($b) eq 'HASH';
+  return get_unit_value($b->{feed_in}, 'CHF_kWh');
+}
+
+sub _iso_to_epoch {
+  my ($iso) = @_;
+  return undef unless defined $iso;
+  if ($iso =~ /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|([+\-])(\d{2}):(\d{2}))?$/) {
+    my ($Y,$M,$D,$h,$m,$s,$z, $sign, $oh, $om) = ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10);
+    $Y += 0; $M += 0; $D += 0; $h += 0; $m += 0; $s += 0;
+    my $utc_epoch = timegm($s, $m, $h, $D, $M-1, $Y-1900);
+    my $offset_secs = 0;
+    if (defined $z && $z ne 'Z' && defined $sign && defined $oh) {
+      $offset_secs = ($oh * 3600) + ($om * 60);
+      $offset_secs *= ($sign eq '+') ? 1 : -1;
+    }
+    return $utc_epoch - $offset_secs;
+  }
+  return undef;
+}
+
+# Returns the stored 15-minute interval that contains $epoch (default: now)
+# as { start, end, purchase, feed_in, has_feed_in }, or undef if no stored
+# price covers that moment. Reads tariffs_today/tomorrow/latest.json.
+sub current_interval_prices {
+  my ($epoch) = @_;
+  our $lbpdatadir;
+  $epoch //= time;
+  for my $name (qw(tariffs_today.json tariffs_tomorrow.json tariffs_latest.json)) {
+    my $doc = read_json_file(File::Spec->catfile($lbpdatadir, $name), { silent => 1 });
+    next unless ref($doc) eq 'HASH' && ref($doc->{prices}) eq 'ARRAY';
+    for my $b (@{ $doc->{prices} }) {
+      next unless ref($b) eq 'HASH';
+      my $s = _iso_to_epoch($b->{start_timestamp});
+      my $e = _iso_to_epoch($b->{end_timestamp});
+      next unless defined $s && defined $e && $s <= $epoch && $epoch < $e;
+      return {
+        start       => $b->{start_timestamp},
+        end         => $b->{end_timestamp},
+        purchase    => kwh_total_for_block($b),
+        feed_in     => feed_in_kwh_for_block($b),
+        has_feed_in => (ref($b->{feed_in}) eq 'ARRAY' ? 1 : 0),
+      };
+    }
+  }
+  return undef;
+}
+
+# Publishes the current purchase and feed-in price (CHF/kWh) as plain numbers
+# on two retained topics. Called every 15 minutes by the cron.15min job and
+# after each fetch. Returns a short status string for logging.
+sub publish_current_prices {
+  my ($cfg) = @_;
+  return 'mqtt disabled' unless $cfg && $cfg->{mqtt_enabled};
+  my $cur = current_interval_prices(time + 5);   # +5 s: cron may fire a hair early
+  return 'no stored price for the current 15 minutes' unless $cur;
+  my $t_p = $cfg->{mqtt_topic_current_purchase} || 'ekz/ems/tariffs/current/purchase';
+  my $t_f = $cfg->{mqtt_topic_current_feed_in}  || 'ekz/ems/tariffs/current/feed_in';
+  my $p = sprintf('%.5f', $cur->{purchase});
+  my $f = sprintf('%.5f', $cur->{feed_in});
+  my $ok1 = publish_mqtt($cfg, $t_p, $p, { retain => 1, pre_encoded => 1 }) ? 1 : 0;
+  my $ok2 = publish_mqtt($cfg, $t_f, $f, { retain => 1, pre_encoded => 1 }) ? 1 : 0;
+  return sprintf('%s %s=%s, %s=%s (interval %s)', ($ok1 && $ok2 ? 'published' : 'publish FAILED'),
+                 $t_p, $p, $t_f, $f, $cur->{start});
+}
+
 1;

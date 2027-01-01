@@ -54,6 +54,7 @@ for my $k (qw/
   mqtt_host mqtt_port mqtt_username
   mqtt_topic_raw mqtt_topic_summary
   mqtt_topic_intervals mqtt_topic_hourly
+  mqtt_topic_current_purchase mqtt_topic_current_feed_in
   fallback_tariff_name token_store_path retries
   influx_url influx_version influx_org influx_bucket influx_db influx_user
 /) {
@@ -85,6 +86,7 @@ if ($q->request_method eq 'POST') {
     mqtt_host mqtt_port mqtt_username
     mqtt_topic_raw mqtt_topic_summary
     mqtt_topic_intervals mqtt_topic_hourly
+    mqtt_topic_current_purchase mqtt_topic_current_feed_in
     fallback_tariff_name token_store_path fetch_schedule retries
     influx_url influx_version influx_org influx_bucket influx_db influx_user
   /;
@@ -245,6 +247,11 @@ $cluster_section
           <input name="mqtt_topic_intervals" type="text" size="50" value="$esc{mqtt_topic_intervals}">
           <label>Hourly averages topic (computed hourly means)</label>
           <input name="mqtt_topic_hourly" type="text" size="50" value="$esc{mqtt_topic_hourly}">
+          <div class="hr"></div>
+          <label>Current purchase price topic (plain number, CHF/kWh, updated every 15 min)</label>
+          <input name="mqtt_topic_current_purchase" type="text" size="50" value="$esc{mqtt_topic_current_purchase}" placeholder="ekz/ems/tariffs/current/purchase">
+          <label>Current feed-in price topic (plain number, CHF/kWh, updated every 15 min)</label>
+          <input name="mqtt_topic_current_feed_in" type="text" size="50" value="$esc{mqtt_topic_current_feed_in}" placeholder="ekz/ems/tariffs/current/feed_in">
         </fieldset>
 
         <fieldset>
