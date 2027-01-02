@@ -78,6 +78,7 @@ print <<"HTML_HEAD";
   </div>
 
   <div class="nav-actions">
+    <a class="btn btn-slate"   href="/admin/system/index.cgi"><span class="emoji">🏠</span> LoxBerry Home</a>
     <a class="btn btn-primary" href="start.cgi"><span class="emoji">🔐</span> Sign in (OIDC)</a>
     <a class="btn btn-green"   href="index.cgi?fetch=1" id="navFetch"><span class="emoji">⚡</span> Fetch now</a>
     <a class="btn btn-slate"   href="health.cgi"><span class="emoji">🩺</span> Health</a>
