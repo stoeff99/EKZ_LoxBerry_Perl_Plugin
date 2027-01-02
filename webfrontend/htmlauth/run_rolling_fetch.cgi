@@ -601,17 +601,17 @@ my $ok = eval {
       }
     }
   }
-  write_json_file($target_file, $norm);
+  write_tariff_file($target_file, $norm);
   save_raw_payload($cfg, $rid, 'normalized', $norm);
 
   # Also maintain tariffs_latest.json for backward compatibility
   my $latest = File::Spec->catfile($lbpdatadir, 'tariffs_latest.json');
   if ($want_today) {
-      write_json_file($latest, $norm);
+      write_tariff_file($latest, $norm);
   } else {
       # When fetching tomorrow, update tariffs_latest.json with tomorrow's data
       # so compute_costs.cgi has access to the full today+tomorrow dataset
-      write_json_file($latest, $norm);
+      write_tariff_file($latest, $norm);
   }
 
   # Record last successful fetch
@@ -631,7 +631,7 @@ my $ok = eval {
     my $day = substr($norm->{prices}[0]{start_timestamp} // '', 0, 10);
     if ($day && $day =~ /^\d{4}-\d{2}-\d{2}$/) {
       my $byday = File::Spec->catfile($lbpdatadir, "tariffs_${day}.json");
-      write_json_file($byday, $norm);
+      write_tariff_file($byday, $norm);
     }
   }
 

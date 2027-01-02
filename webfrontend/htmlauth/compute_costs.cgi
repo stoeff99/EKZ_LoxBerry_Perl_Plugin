@@ -133,10 +133,10 @@ sub ensure_daily_rotation {
   if (-f $tomorrow_file) {
     my $tomorrow_doc = read_json_file($tomorrow_file, { silent => 1 });
     if ($tomorrow_doc) {
-      write_json_file($today_file, $tomorrow_doc);
+      write_tariff_file($today_file, $tomorrow_doc);
       
       my $latest_file = File::Spec->catfile($lbpdatadir, 'tariffs_latest.json');
-      write_json_file($latest_file, $tomorrow_doc);
+      write_tariff_file($latest_file, $tomorrow_doc);
       
       unlink $tomorrow_file;
       
