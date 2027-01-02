@@ -198,9 +198,14 @@ Tokens are stored with mode `0640`. If you enable `offline_access`, refresh toke
   - Raw data: `mqtt_topic_raw` (e.g., `ekz/ems/tariffs/raw`)
   - Summary: `mqtt_topic_summary` (e.g., `ekz/ems/tariffs/now_plus_24h`)
 
-Tariffs JSON is persisted in:
-- `/opt/loxberry/data/plugins/ekz_plugin/tariffs_latest.json`
-- Plus windowed files named with the fetch interval.
+Tariffs JSON is persisted in `/opt/loxberry/data/plugins/ekz_plugin/`:
+- `tariffs_today.json`, `tariffs_tomorrow.json`, `tariffs_latest.json`
+- `tariffs_YYYY-MM-DD.json` (one file per day)
+
+Each file starts with `source`, `from`, `to` and `publication_timestamp`, followed by `prices`: one block
+per 15-minute interval that begins with its `start_timestamp` and `end_timestamp`, then the components as
+EKZ returned them, one per line (`integrated`, `electricity`, `grid`, `regional_fees`, `metering`,
+`feed_in`, `refund`, any others after). `CHF_kWh` values are per kWh, `CHF_M` values are monthly fees.
 
 ### How the published price is calculated
 

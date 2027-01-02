@@ -1173,4 +1173,87 @@ sub publish_current_prices {
                  $t_p, $p, $t_f, $f, $cur->{start});
 }
 
+
+# ---------------------------------------------------------------------------
+# Tidy tariff files
+# ---------------------------------------------------------------------------
+# Stored tariff files (tariffs_today/tomorrow/latest.json, tariffs_YYYY-MM-DD.json)
+# are written in a fixed, readable layout: header fields first, then one block per
+# 15-minute interval that starts with its start/end timestamps, followed by the
+# price components in a fixed order, each on one line. The old duplicate 'rows'
+# copy of 'prices' is dropped (all readers use 'prices' first).
+my @TARIFF_KEY_ORDER = qw(
+  source from to publication_timestamp interval_count
+  start_timestamp end_timestamp
+  integrated electricity grid regional_fees metering feed_in refund
+  unit value
+  prices
+);
+my %TARIFF_KEY_RANK;
+@TARIFF_KEY_RANK{@TARIFF_KEY_ORDER} = (0 .. $#TARIFF_KEY_ORDER);
+
+sub _tidy_sorted_keys {
+  my ($h) = @_;
+  return sort {
+    my $ra = $TARIFF_KEY_RANK{$a} // 1000;
+    my $rb = $TARIFF_KEY_RANK{$b} // 1000;
+    $ra <=> $rb || $a cmp $b
+  } keys %$h;
+}
+
+# A value that fits on one line: a scalar, a hash of scalars, or an array of those.
+sub _tidy_is_scalar { my ($v) = @_; return !ref($v) || JSON::PP::is_bool($v); }
+sub _tidy_is_inline {
+  my ($v) = @_;
+  return 1 if _tidy_is_scalar($v);
+  if (ref $v eq 'HASH') {
+    return !grep { !_tidy_is_scalar($_) } values %$v;
+  }
+  if (ref $v eq 'ARRAY') {
+    return !grep { !(_tidy_is_scalar($_) || (ref $_ eq 'HASH' && _tidy_is_inline($_))) } @$v;
+  }
+  return 0;
+}
+
+sub _tidy_encode {
+  my ($v, $ind) = @_;
+  my $json = JSON::PP->new->allow_nonref->allow_blessed->convert_blessed;
+  return $json->encode($v) if !ref $v || JSON::PP::is_bool($v);
+  my $pad  = '  ' x $ind;
+  my $pad1 = '  ' x ($ind + 1);
+  if (ref $v eq 'HASH') {
+    my @k = _tidy_sorted_keys($v);
+    return '{}' unless @k;
+    if (_tidy_is_inline($v) && !grep { $_ eq 'start_timestamp' } @k) {
+      return '{' . join(', ', map { $json->encode("$_") . ': ' . _tidy_encode($v->{$_}, 0) } @k) . '}';
+    }
+    return "{\n" . join(",\n", map { $pad1 . $json->encode("$_") . ': ' . _tidy_encode($v->{$_}, $ind + 1) } @k) . "\n$pad}";
+  }
+  if (ref $v eq 'ARRAY') {
+    return '[]' unless @$v;
+    if (_tidy_is_inline($v) && !grep { ref $_ eq 'HASH' && exists $_->{start_timestamp} } @$v) {
+      return '[' . join(', ', map { _tidy_encode($_, 0) } @$v) . ']';
+    }
+    return "[\n" . join(",\n", map { $pad1 . _tidy_encode($_, $ind + 1) } @$v) . "\n$pad]";
+  }
+  return $json->encode($v);
+}
+
+sub write_tariff_file {
+  my ($path, $doc) = @_;
+  return 0 unless ref $doc eq 'HASH';
+  my %out = %$doc;
+  $out{prices} //= $out{rows};
+  delete $out{rows};
+  my $ok = eval {
+    open my $fh, '>', $path or die "Cannot write $path: $!";
+    print $fh _tidy_encode(\%out, 0), "\n";
+    close $fh or die "Cannot write $path: $!";
+    chmod 0640, $path;
+    1;
+  };
+  _lb_log('ERR', "Failed to write tariff file $path: $@") unless $ok;
+  return $ok ? 1 : 0;
+}
+
 1;
